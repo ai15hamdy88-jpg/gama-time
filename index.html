@@ -10048,15 +10048,17 @@ function App() {
     if (!hasRecs) localStorage.setItem(KEYS.records, JSON.stringify(DEFAULT_RECORDS));
     if (!localStorage.getItem(KEYS.settings)) localStorage.setItem(KEYS.settings, JSON.stringify(DEFAULT_SETTINGS));
     if (!localStorage.getItem(KEYS.shifts)) localStorage.setItem(KEYS.shifts, JSON.stringify(DEFAULT_SHIFTS));
-    if (!hasEmps) {
-      var _upload = function upload() {
+    // أول تشغيل: اكتب الإعدادات الأولية في Firestore بعد ما تسجيل الدخول المجهول يجهز
+    (function seedWhenReady() {
+      var tries = 0;
+      function go() {
         var fsdb = window.__fsdb;
-        if (!fsdb) {
-          setTimeout(_upload, 300);
+        if (!fsdb || !firebase.auth().currentUser) {
+          if (tries++ < 60) setTimeout(go, 500);
           return;
         }
-        fsdb.collection("employees").get().then(function (snap) {
-          if (!snap.empty) return;
+        fsdb.collection("settings").doc("main").get().then(function (doc) {
+          if (doc.exists) return;
           var batch = fsdb.batch();
           DEFAULT_EMPLOYEES.forEach(function (e) {
             return batch.set(fsdb.collection("employees").doc(e.id), e);
@@ -10064,15 +10066,18 @@ function App() {
           DEFAULT_RECORDS.forEach(function (r) {
             return batch.set(fsdb.collection("records").doc(r.id), r);
           });
-          DEFAULT_SHIFTS.forEach(function (s) {
-            return batch.set(fsdb.collection("shifts").doc(s.id), s);
+          DEFAULT_SHIFTS.forEach(function (sh) {
+            return batch.set(fsdb.collection("shifts").doc(sh.id), sh);
           });
           batch.set(fsdb.collection("settings").doc("main"), DEFAULT_SETTINGS);
-          batch.commit().catch(function () {});
-        }).catch(function () {});
-      };
-      setTimeout(_upload, 500);
-    }
+          return batch.commit();
+        }).catch(function (err) {
+          console.error("Seed error:", err);
+          if (tries++ < 60) setTimeout(go, 1500);
+        });
+      }
+      setTimeout(go, 500);
+    })();
   }, []);
   var branches = db.branches || [];
 
