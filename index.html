@@ -561,6 +561,129 @@ var generateId = function generateId() {
 var getToday = function getToday() {
   return new Date().toISOString().split("T")[0];
 };
+// ══════════════════════════════════════════════
+//  نافذة السجلات: بنحمّل آخر شهرين (+ الشهر الحالي) تلقائياً،
+//  وأي فترة أقدم بتتحمّل عند الطلب (تقرير / فلتر / نسخة احتياطية).
+//  الداتا القديمة كلها محفوظة في Firestore ومبتتمسحش.
+// ══════════════════════════════════════════════
+var RECORDS_WINDOW_MONTHS = 2;
+var RECORDS_CUTOFF = function () {
+  var d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - RECORDS_WINDOW_MONTHS);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-01";
+}();
+var __oldRecs = {};
+var __loadedRanges = [];
+var __mergeRecs = null;
+function __whenAuthReady() {
+  return new Promise(function (resolve) {
+    var tries = 0;
+    (function check() {
+      var ok = window.__fsdb && typeof firebase !== "undefined" && firebase.auth().currentUser;
+      if (ok || tries++ > 40) return resolve(!!ok);
+      setTimeout(check, 250);
+    })();
+  });
+}
+// تحميل سجلات فترة أقدم من النافذة (بيرجع true لو تمام)
+function ensureRecords(from, to) {
+  if (!from) return Promise.resolve(true);
+  to = to || getToday();
+  if (from >= RECORDS_CUTOFF) return Promise.resolve(true);
+  var toKey = to >= RECORDS_CUTOFF ? RECORDS_CUTOFF : to;
+  var covered = __loadedRanges.some(function (r) {
+    return r[0] <= from && r[1] >= toKey;
+  });
+  if (covered) return Promise.resolve(true);
+  return __whenAuthReady().then(function (ok) {
+    if (!ok) return false;
+    var q = window.__fsdb.collection("records").where("date", ">=", from);
+    q = to >= RECORDS_CUTOFF ? q.where("date", "<", RECORDS_CUTOFF) : q.where("date", "<=", to);
+    return q.get().then(function (snap) {
+      var list = snap.docs.map(function (d) {
+        return d.data();
+      });
+      list.forEach(function (r) {
+        __oldRecs[r.id] = r;
+      });
+      __loadedRanges.push([from, toKey]);
+      if (__mergeRecs) __mergeRecs(list);
+      return true;
+    });
+  }).catch(function (e) {
+    console.error("ensureRecords error:", e);
+    return false;
+  });
+}
+// كل السجلات من السيرفر (للنسخة الاحتياطية)
+function fetchAllRecords() {
+  return __whenAuthReady().then(function (ok) {
+    if (!ok) return null;
+    return window.__fsdb.collection("records").get().then(function (snap) {
+      return snap.docs.map(function (d) {
+        return d.data();
+      });
+    });
+  }).catch(function () {
+    return null;
+  });
+}
+// ── مسح سجلات فترة محددة (من السيرفر + من الشاشة) ──
+var __removeRecs = null;
+function previewRecordsRange(from, to) {
+  return __whenAuthReady().then(function (ok) {
+    if (!ok) throw new Error("auth");
+    return window.__fsdb.collection("records").where("date", ">=", from).where("date", "<=", to).get();
+  }).then(function (snap) {
+    return snap.docs.map(function (d) {
+      return d.data();
+    });
+  });
+}
+function purgeRecords(list, from, to) {
+  var db = window.__fsdb;
+  var ids = list.map(function (r) {
+    return r.id;
+  });
+  var chunks = [];
+  for (var i = 0; i < ids.length; i += 400) chunks.push(ids.slice(i, i + 400));
+  return chunks.reduce(function (p, chunk) {
+    return p.then(function () {
+      var b = db.batch();
+      chunk.forEach(function (id) {
+        b.delete(db.collection("records").doc(id));
+      });
+      return b.commit();
+    });
+  }, Promise.resolve()).then(function () {
+    if (__removeRecs) __removeRecs(from, to);
+    return ids.length;
+  });
+}
+// Hook: بيحمّل الفترة القديمة تلقائياً لما التاريخ المختار يتغير
+function useEnsureRecords(from, to, toast) {
+  var _st = useState(false),
+    loading = _st[0],
+    setLoading = _st[1];
+  useEffect(function () {
+    if (!from || from >= RECORDS_CUTOFF) {
+      setLoading(false);
+      return;
+    }
+    var cancelled = false;
+    setLoading(true);
+    ensureRecords(from, to).then(function (ok) {
+      if (cancelled) return;
+      setLoading(false);
+      if (!ok && toast) toast("⚠️ تعذر تحميل السجلات القديمة — تأكد من الإنترنت وحاول تاني", "error");
+    });
+    return function () {
+      cancelled = true;
+    };
+  }, [from, to]);
+  return loading;
+}
 var getTimeNow = function getTimeNow() {
   var n = new Date();
   return "".concat(String(n.getHours()).padStart(2, "0"), ":").concat(String(n.getMinutes()).padStart(2, "0"));
@@ -983,6 +1106,45 @@ function useDB() {
     online = _useState22[0],
     setOnline = _useState22[1];
 
+  // دمج السجلات القديمة اللي اتحملت عند الطلب في الحالة الحالية
+  useEffect(function () {
+    __mergeRecs = function mergeRecs(list) {
+      setRecordsState(function (p) {
+        var ids = {};
+        p.forEach(function (r) {
+          ids[r.id] = 1;
+        });
+        var add = list.filter(function (r) {
+          return !ids[r.id];
+        });
+        return add.length ? p.concat(add) : p;
+      });
+    };
+    __removeRecs = function removeRecs(from, to) {
+      var inRange = function inRange(r) {
+        return r.date && r.date >= from && r.date <= to;
+      };
+      Object.keys(__oldRecs).forEach(function (k) {
+        if (inRange(__oldRecs[k])) delete __oldRecs[k];
+      });
+      setRecordsState(function (p) {
+        var n = p.filter(function (r) {
+          return !inRange(r);
+        });
+        try {
+          localStorage.setItem(KEYS.records, JSON.stringify(n.filter(function (r) {
+            return !r.date || r.date >= RECORDS_CUTOFF;
+          })));
+        } catch (_e) {}
+        return n;
+      });
+    };
+    return function () {
+      __mergeRecs = null;
+      __removeRecs = null;
+    };
+  }, []);
+
   // مراقبة الاتصال
   useEffect(function () {
     var on = function on() {
@@ -1028,13 +1190,16 @@ function useDB() {
       }, function () {
         return setSynced(false);
       }));
-      unsubs.push(db.collection("records").onSnapshot(snapOpts, function (snap) {
+      unsubs.push(db.collection("records").where("date", ">=", RECORDS_CUTOFF).onSnapshot(snapOpts, function (snap) {
         if (snap.metadata.fromCache) return;
         if (!snap.empty) {
           var data = snap.docs.map(function (d) {
             return d.data();
           });
-          setRecordsState(data);
+          var olds = Object.keys(__oldRecs).map(function (k) {
+            return __oldRecs[k];
+          });
+          setRecordsState(olds.length ? data.concat(olds) : data);
           localStorage.setItem(KEYS.records, JSON.stringify(data));
         }
       }, function () {}));
@@ -1134,7 +1299,13 @@ function useDB() {
   var setRecords = useCallback(function (val) {
     var next = typeof val === "function" ? val(records) : val;
     setRecordsState(next);
-    localStorage.setItem(KEYS.records, JSON.stringify(next));
+    __oldRecs = {};
+    next.forEach(function (r) {
+      if (r.date && r.date < RECORDS_CUTOFF) __oldRecs[r.id] = r;
+    });
+    localStorage.setItem(KEYS.records, JSON.stringify(next.filter(function (r) {
+      return !r.date || r.date >= RECORDS_CUTOFF;
+    })));
     var db = window.__fsdb;
     if (!db) return;
     // سجلات اتحذفت
@@ -3396,7 +3567,7 @@ function TabEmployees(_ref1) {
         fontSize: 12,
         fontWeight: "700"
       }
-    }, getAttCount(emp.id), " \u064A\u0648\u0645")), /*#__PURE__*/React.createElement("td", {
+    }, getAttCount(emp.id), " يوم (آخر شهرين)")), /*#__PURE__*/React.createElement("td", {
       style: {
         padding: "12px 14px"
       }
@@ -3442,6 +3613,249 @@ function TabEmployees(_ref1) {
 // ══════════════════════════════════════════════
 //  TAB: ATTENDANCE RECORDS
 // ══════════════════════════════════════════════
+function RecordsWindowNote(_ref) {
+  var loading = _ref.loading;
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: loading ? "#fffbeb" : "#f0f9ff",
+      border: "1px solid " + (loading ? "#fde68a" : "#bae6fd"),
+      color: loading ? "#92400e" : "#075985",
+      borderRadius: 10,
+      padding: "8px 14px",
+      marginBottom: 14,
+      fontSize: 12.5,
+      fontWeight: "700",
+      fontFamily: "Cairo, Arial"
+    }
+  }, loading ? "⏳ جاري تحميل السجلات القديمة..." : "ℹ️ بيتعرض آخر شهرين تلقائياً. اختر تاريخ أقدم من الفلتر وهيتحمّل في ثواني — كل السجلات القديمة محفوظة ومبتتمسحش.");
+}
+function PurgeRecordsCard(_ref) {
+  var toast = _ref.toast;
+  var _a = useState(""), from = _a[0], setFrom = _a[1];
+  var _b = useState(""), to = _b[0], setTo = _b[1];
+  var _c = useState(null), preview = _c[0], setPreview = _c[1];
+  var _d = useState(false), busy = _d[0], setBusy = _d[1];
+  var _e = useState(""), confirmText = _e[0], setConfirmText = _e[1];
+  var KEYWORD = "مسح";
+  var safeMax = function () {
+    var d = new Date();
+    d.setDate(d.getDate() - 30);
+    return d.toISOString().split("T")[0];
+  }();
+  var inputStyle = {
+    padding: "9px 12px",
+    border: "2px solid #e2e8f0",
+    borderRadius: 8,
+    fontSize: 14,
+    fontFamily: "Cairo, Arial",
+    width: "100%",
+    boxSizing: "border-box"
+  };
+  function reset() {
+    setPreview(null);
+    setConfirmText("");
+  }
+  function check() {
+    if (!from || !to) {
+      toast("اختر تاريخ البداية والنهاية", "error");
+      return;
+    }
+    if (from > to) {
+      toast("تاريخ البداية لازم يكون قبل النهاية", "error");
+      return;
+    }
+    if (to > safeMax) {
+      toast("لأمان بياناتك: مينفعش تمسح سجلات آخر 30 يوم. اختر نهاية فترة أقدم (لحد " + safeMax + ")", "error");
+      return;
+    }
+    setBusy(true);
+    setConfirmText("");
+    previewRecordsRange(from, to).then(function (list) {
+      setPreview({
+        list: list,
+        from: from,
+        to: to
+      });
+      setBusy(false);
+    }).catch(function () {
+      setBusy(false);
+      toast("⚠️ تعذر الاتصال بالسيرفر — تأكد من الإنترنت وحاول تاني", "error");
+    });
+  }
+  function doPurge() {
+    if (!preview || confirmText !== KEYWORD || busy) return;
+    setBusy(true);
+    // نسخة أمان من السجلات اللي هتتمسح — بتتنزل قبل المسح مباشرة
+    try {
+      var blob = new Blob([JSON.stringify({
+        type: "deleted_records",
+        exportedAt: new Date().toISOString(),
+        from: preview.from,
+        to: preview.to,
+        records: preview.list
+      }, null, 2)], {
+        type: "application/json"
+      });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "deleted_records_" + preview.from + "_to_" + preview.to + ".json";
+      a.click();
+    } catch (_err) {}
+    var pv = preview;
+    purgeRecords(pv.list, pv.from, pv.to).then(function (n) {
+      toast("🗑️ تم مسح " + n + " سجل (من " + pv.from + " إلى " + pv.to + ")");
+      setBusy(false);
+      reset();
+    }).catch(function () {
+      setBusy(false);
+      toast("⚠️ حصل خطأ أثناء المسح — ممكن يكون اتمسح جزء. اضغط احسب تاني وكمّل", "error");
+    });
+  }
+  var count = preview ? preview.list.length : 0;
+  var lbl = {
+    display: "block",
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#475569",
+    marginBottom: 4
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 20,
+      background: "white",
+      borderRadius: 14,
+      padding: 24,
+      boxShadow: "0 2px 10px rgba(0,0,0,0.06)"
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: {
+      margin: "0 0 6px",
+      color: "#1e3a5f",
+      fontSize: 16,
+      fontWeight: "800"
+    }
+  }, "🧹 مسح سجلات حضور وانصراف لفترة محددة"), /*#__PURE__*/React.createElement("p", {
+    style: {
+      margin: "0 0 14px",
+      fontSize: 12.5,
+      color: "#64748b",
+      lineHeight: 1.7
+    }
+  }, "بتمسح سجلات الفترة دي من السيرفر نهائياً عشان تخفف الداتا. مينفعش تمسح آخر 30 يوم. بننزّل لك نسخة من اللي هيتمسح قبل المسح مباشرة."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 10,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 140
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    style: lbl
+  }, "من تاريخ"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: from,
+    max: safeMax,
+    onChange: function onChange(e) {
+      setFrom(e.target.value);
+      reset();
+    },
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 140
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    style: lbl
+  }, "إلى تاريخ"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: to,
+    max: safeMax,
+    onChange: function onChange(e) {
+      setTo(e.target.value);
+      reset();
+    },
+    style: inputStyle
+  }))), /*#__PURE__*/React.createElement("button", {
+    onClick: check,
+    disabled: busy,
+    style: {
+      marginTop: 12,
+      width: "100%",
+      padding: "11px",
+      background: busy ? "#94a3b8" : "#1e3a5f",
+      color: "white",
+      border: "none",
+      borderRadius: 8,
+      fontWeight: "700",
+      cursor: busy ? "not-allowed" : "pointer",
+      fontSize: 14,
+      fontFamily: "Cairo, Arial"
+    }
+  }, busy && !preview ? "⏳ جاري الحساب..." : "🔍 احسب السجلات اللي هتتمسح"), preview && count === 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 12,
+      padding: "10px 14px",
+      background: "#f0f9ff",
+      border: "1px solid #bae6fd",
+      borderRadius: 8,
+      fontSize: 13,
+      color: "#075985",
+      fontWeight: "700"
+    }
+  }, "مفيش سجلات في الفترة دي."), preview && count > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 12,
+      padding: 14,
+      background: "#fef2f2",
+      border: "2px solid #fca5a5",
+      borderRadius: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 14,
+      fontWeight: "800",
+      color: "#dc2626",
+      marginBottom: 8
+    }
+  }, "⚠️ هيتمسح " + count + " سجل من " + preview.from + " إلى " + preview.to), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12.5,
+      color: "#7f1d1d",
+      marginBottom: 10,
+      lineHeight: 1.7
+    }
+  }, "المسح نهائي ومفيش تراجع من جوه السيستم. هيتنزل ملف بنسخة السجلات دي أول ما تأكد — احتفظ بيه."), /*#__PURE__*/React.createElement("label", {
+    style: lbl
+  }, "للتأكيد اكتب كلمة: " + KEYWORD), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    value: confirmText,
+    onChange: function onChange(e) {
+      return setConfirmText(e.target.value);
+    },
+    placeholder: KEYWORD,
+    style: inputStyle
+  }), /*#__PURE__*/React.createElement("button", {
+    onClick: doPurge,
+    disabled: confirmText !== KEYWORD || busy,
+    style: {
+      marginTop: 10,
+      width: "100%",
+      padding: "11px",
+      border: "none",
+      borderRadius: 8,
+      fontWeight: "700",
+      fontSize: 14,
+      fontFamily: "Cairo, Arial",
+      cursor: confirmText === KEYWORD && !busy ? "pointer" : "not-allowed",
+      background: confirmText === KEYWORD && !busy ? "#dc2626" : "#fca5a5",
+      color: "white"
+    }
+  }, busy ? "⏳ جاري المسح..." : "🗑️ امسح " + count + " سجل نهائياً")));
+}
 function TabAttendance(_ref10) {
   var employees = _ref10.employees,
     records = _ref10.records,
@@ -3464,6 +3878,8 @@ function TabAttendance(_ref10) {
     _useState68 = _slicedToArray(_useState67, 2),
     filterBranch = _useState68[0],
     setFilterBranch = _useState68[1];
+  // تحميل السجلات الأقدم من شهرين تلقائياً لما المدير يختار تاريخ قديم
+  var loadingOld = useEnsureRecords(filterFrom || (filterTo ? "2000-01-01" : ""), filterTo || getToday(), toast);
 
   // الموظفين المفلترين بالفرع (للـ dropdown)
   var empsByBranch = filterBranch === "all" ? employees : employees.filter(function (e) {
@@ -3787,7 +4203,9 @@ function TabAttendance(_ref10) {
       color: s === "حاضر" ? "#16a34a" : s === "متأخر" ? "#d97706" : s === "غائب" ? "#dc2626" : s === "إجازة" ? "#0891b2" : "#7c3aed"
     };
   };
-  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement(RecordsWindowNote, {
+    loading: loadingOld
+  }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -4213,6 +4631,8 @@ function TabMonthlyReport(_ref11) {
     _useState78 = _slicedToArray(_useState77, 2),
     filterBranch = _useState78[0],
     setFilterBranch = _useState78[1];
+  // تحميل بيانات الشهر المختار لو أقدم من النافذة
+  var loadingOld = useEnsureRecords(selYear + "-" + selMonth + "-01", selYear + "-" + selMonth + "-31", toast);
   var months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
   var years = ["2024", "2025", "2026", "2027"];
 
@@ -4221,6 +4641,10 @@ function TabMonthlyReport(_ref11) {
     return e.branchId === filterBranch;
   });
   function generateReport() {
+    if (loadingOld) {
+      toast("⏳ جاري تحميل بيانات الشهر... حاول بعد ثواني", "info");
+      return;
+    }
     if (!selEmp) {
       toast("اختر موظفاً أولاً", "error");
       return;
@@ -4470,7 +4894,9 @@ function TabMonthlyReport(_ref11) {
       color: s === "حاضر" ? "#16a34a" : s === "متأخر" ? "#d97706" : "#dc2626"
     };
   };
-  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h2", {
+  return /*#__PURE__*/React.createElement("div", null, loadingOld && /*#__PURE__*/React.createElement(RecordsWindowNote, {
+    loading: true
+  }), /*#__PURE__*/React.createElement("h2", {
     style: {
       margin: "0 0 20px",
       color: "#1e3a5f",
@@ -5716,11 +6142,18 @@ function TabSettings(_ref17) {
     toast("🗑️ تم حذف الشيفت", "error");
   }
   function exportBackup() {
+    toast("⏳ جاري تجميع كل السجلات من السيرفر...", "info");
+    fetchAllRecords().then(function (all) {
+      if (!all) toast("⚠️ تعذر جلب كل السجلات — النسخة هتشمل المحمّل حالياً بس", "error");
+      doExportBackup(all || records);
+    });
+  }
+  function doExportBackup(allRecs) {
     var data = {
       version: "2.0",
       exportedAt: new Date().toISOString(),
       employees: employees,
-      records: records,
+      records: allRecs,
       settings: settings,
       shifts: shifts
     };
@@ -6531,7 +6964,9 @@ function TabSettings(_ref17) {
       fontSize: 12,
       color: "#92400e"
     }
-  }, /*#__PURE__*/React.createElement("strong", null, "\uD83D\uDCA1 \u062A\u0644\u0645\u064A\u062D:"), " \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629 \u062A\u0634\u0645\u0644 \u0627\u0644\u0645\u0648\u0638\u0641\u064A\u0646 + \u0627\u0644\u0633\u062C\u0644\u0627\u062A + \u0627\u0644\u0634\u064A\u0641\u062A\u0627\u062A + \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A."), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("strong", null, "\uD83D\uDCA1 \u062A\u0644\u0645\u064A\u062D:"), " \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629 \u062A\u0634\u0645\u0644 \u0627\u0644\u0645\u0648\u0638\u0641\u064A\u0646 + \u0627\u0644\u0633\u062C\u0644\u0627\u062A + \u0627\u0644\u0634\u064A\u0641\u062A\u0627\u062A + \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A."), /*#__PURE__*/React.createElement(PurgeRecordsCard, {
+    toast: toast
+  }), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 20,
       border: "2px solid #fca5a5",
@@ -7567,11 +8002,13 @@ function AdminDashboard(_ref20) {
     }
   }, /*#__PURE__*/React.createElement("button", {
     onClick: function onClick() {
+      toast("⏳ جاري تجميع كل السجلات من السيرفر...", "info");
+      fetchAllRecords().then(function (allRecs) {
       var data = {
         version: "1.0",
         exportedAt: new Date().toISOString(),
         employees: JSON.parse(localStorage.getItem(KEYS.employees) || "[]"),
-        records: JSON.parse(localStorage.getItem(KEYS.records) || "[]"),
+        records: allRecs || JSON.parse(localStorage.getItem(KEYS.records) || "[]"),
         settings: JSON.parse(localStorage.getItem(KEYS.settings) || "{}"),
         shifts: JSON.parse(localStorage.getItem(KEYS.shifts) || "[]")
       };
@@ -7584,6 +8021,7 @@ function AdminDashboard(_ref20) {
       a.download = "backup_".concat(now.toISOString().slice(0, 10), "_").concat(String(now.getHours()).padStart(2, "0"), "-").concat(String(now.getMinutes()).padStart(2, "0"), ".json");
       a.click();
       toast("تم تحميل ملف البيانات — احتفظ بيه!");
+      });
     },
     style: {
       width: "100%",
@@ -8981,6 +9419,8 @@ function TabManualAttendance(_ref24) {
     _useState128 = _slicedToArray(_useState127, 2),
     filterDate = _useState128[0],
     setFilterDate = _useState128[1];
+  var loadingSelDate = useEnsureRecords(selDate, selDate, toast);
+  var loadingFilterDate = useEnsureRecords(filterDate, filterDate, toast);
   var _useState129 = useState("all"),
     _useState130 = _slicedToArray(_useState129, 2),
     filterBranch = _useState130[0],
@@ -9015,6 +9455,10 @@ function TabManualAttendance(_ref24) {
     }
     if (!checkIn) {
       toast("أدخل وقت الحضور على الأقل", "error");
+      return;
+    }
+    if (loadingSelDate) {
+      toast("⏳ جاري تحميل سجلات اليوم... حاول بعد ثواني", "info");
       return;
     }
     var exists = records.find(function (r) {
@@ -9252,6 +9696,10 @@ function TabManualAttendance(_ref24) {
 
   // Mark absent for a day
   function markAbsent(empId, date, status) {
+    if (loadingSelDate) {
+      toast("⏳ جاري تحميل سجلات اليوم... حاول بعد ثواني", "info");
+      return;
+    }
     var exists = records.find(function (r) {
       return r.employeeId === empId && r.date === date;
     });
@@ -9329,7 +9777,9 @@ function TabManualAttendance(_ref24) {
     return e.id === selEmp;
   });
   var selEmpShift = selEmpObj ? getEmpShift(selEmpObj) : null;
-  return /*#__PURE__*/React.createElement("div", null, editModal && /*#__PURE__*/React.createElement(EditModal, {
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement(RecordsWindowNote, {
+    loading: loadingSelDate || loadingFilterDate
+  }), editModal && /*#__PURE__*/React.createElement(EditModal, {
     rec: editModal,
     onClose: function onClose() {
       return setEditModal(null);
@@ -9672,6 +10122,10 @@ function TabManualAttendance(_ref24) {
     }
   }, /*#__PURE__*/React.createElement("button", {
     onClick: function onClick() {
+      if (loadingSelDate) {
+        toast("⏳ جاري تحميل سجلات اليوم... حاول بعد ثواني", "info");
+        return;
+      }
       var absent = employees.filter(function (e) {
         return !records.find(function (r) {
           return r.employeeId === e.id && r.date === selDate;
