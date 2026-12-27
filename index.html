@@ -1315,9 +1315,14 @@ function useDB() {
         }));
       }, function () {}));
     }
-    attach();
+    var offAuth = typeof firebase !== "undefined" && firebase.apps.length ? firebase.auth().onAuthStateChanged(function (u) {
+      unsubs.forEach(function (x) { return x(); });
+      unsubs = [];
+      if (u) attach();
+    }) : null;
     return function () {
       cancelled = true;
+      if (offAuth) offAuth();
       unsubs.forEach(function (u) {
         return u();
       });
@@ -1338,6 +1343,8 @@ function useDB() {
   // setEmployees: بيحدد إيه اللي اتغير ويكتبه بس
   var setEmployees = useCallback(function (val) {
     var next = typeof val === "function" ? val(employees) : val;
+    var raw = next;
+    next = raw.map(function (e) { var c = Object.assign({}, e); delete c.password; return c; });
     setEmployeesState(next);
     localStorage.setItem(KEYS.employees, JSON.stringify(next));
     var db = window.__fsdb;
@@ -1351,14 +1358,19 @@ function useDB() {
     }));
     // موظفين اتحذفوا
     employees.forEach(function (e) {
-      if (!nextIds.has(e.id)) fsDel("employees", e.id);
+      if (!nextIds.has(e.id)) { fsDel("employees", e.id); revokeAccess(e.id).catch(accountError); }
     });
     // موظفين جدد أو اتعدلوا
     next.forEach(function (e) {
       var old = employees.find(function (o) {
         return o.id === e.id;
       });
-      if (!old || JSON.stringify(old) !== JSON.stringify(e)) fsSet("employees", e.id, e);
+      var typed = raw.find(function (r) { return r.id === e.id; }).password;
+      var changed = !old || JSON.stringify(old) !== JSON.stringify(e);
+      if (typed && (!old || typed !== old.password)) provisionAccount(e, typed).catch(accountError);
+      else if (old && old.username !== e.username) renameLogin(e, old.username).catch(accountError);
+      // الموظف اللي لسه ما اتنقلش بيفضل بالباسورد القديم لحد النقل
+      if (changed) fsSet("employees", e.id, old && old.password && typed === old.password ? Object.assign({}, e, { password: typed }) : e);
     });
   }, [employees]);
   var setRecords = useCallback(function (val) {
@@ -1392,7 +1404,7 @@ function useDB() {
     setSettingsState(next);
     localStorage.setItem(KEYS.settings, JSON.stringify(next));
     var db = window.__fsdb;
-    if (db) db.collection("settings").doc("main").set(next).catch(function () {});
+    if (db) db.collection("settings").doc("main").set(Object.assign({}, next, { adminPassword: null, adminUsername: null })).catch(function () {});
   }, [settings]);
   var setShifts = useCallback(function (val) {
     var next = typeof val === "function" ? val(shifts) : val;
@@ -2569,33 +2581,15 @@ function LoginScreen(_ref9) {
   }, []);
   function handleLogin() {
     setError("");
-    if (!username || !password) {
-      setError("من فضلك أدخل اسم المستخدم وكلمة السر");
-      return;
-    }
-    if (role === "admin") {
-      // المدير يدخل من أي مكان بدون قيود
-      if (username === settings.adminUsername && password === settings.adminPassword) {
-        onLogin({
-          role: "admin",
-          name: settings.companyName || "المدير"
-        });
-      } else {
-        setError("اسم المستخدم أو كلمة السر غير صحيحة");
+    if (!username || !password) { setError("من فضلك أدخل اسم المستخدم وكلمة السر"); return; }
+    setError("⏳ جاري الدخول...");
+    secureLogin(role, username, password).then(function (emp) {
+      if (role === "admin") return onLogin({ role: "admin", name: settings.companyName || "المدير" });
+      if (deviceBranchId && emp.branchId !== deviceBranchId) {
+        return firebase.auth().signInAnonymously().then(function () { setError("الموظف ده مش تابع لفرع الجهاز"); });
       }
-    } else {
-      var employees = empFromDB && empFromDB.length > 0 ? empFromDB : JSON.parse(localStorage.getItem(KEYS.employees) || JSON.stringify(DEFAULT_EMPLOYEES));
-      var emp = employees.find(function (e) {
-        return e.username === username && e.password === password;
-      });
-      if (emp) {
-        onLogin(_objectSpread({
-          role: "employee"
-        }, emp));
-      } else {
-        setError("اسم المستخدم أو كلمة السر غير صحيحة");
-      }
-    }
+      setTimeout(function () { onLogin(Object.assign({ role: "employee" }, emp)); }, 1500);
+    }).catch(function () { setError("اسم المستخدم أو كلمة السر غير صحيحة"); });
   }
   var timeStr = time.toLocaleTimeString("ar-EG", {
     hour: "2-digit",
@@ -3001,7 +2995,7 @@ function EmployeeFormModal(_ref0) {
     });
   };
   function save() {
-    if (!form.name || !form.username || !form.password) {
+    if (!form.name || !form.username || (!emp && !form.password)) {
       setErr("الاسم واليوزر والباسورد مطلوبين");
       return;
     }
@@ -4889,6 +4883,214 @@ function ImportPanel(props) {
       h("div", { style: rowSt }, h("button", { style: btnSt, onClick: save }, "حفظ " + ready.length + " سجل"),
         h("button", { style: Object.assign({}, btnSt, { background: "#64748b" }), onClick: function () { setFile(null); } }, "إلغاء"))));
 }
+// ══════════════════════════════════════════════
+//  إدارة فترة: حفظ (نسخة برنامج / Excel) ومسح واسترجاع
+// ══════════════════════════════════════════════
+function PeriodPanel(props) {
+  var employees = props.employees, settings = props.settings, toast = props.toast;
+  var a = useState(""), from = a[0], setFrom = a[1];
+  var b = useState(""), to = b[0], setTo = b[1];
+  var c = useState("all"), who = c[0], setWho = c[1];
+  var d = useState("att"), kind = d[0], setKind = d[1];
+  var e = useState(false), busy = e[0], setBusy = e[1];
+  var latest = React.useRef(props);
+  latest.current = props;
+  function fail(err) { setBusy(false); toast("❌ العملية ماكملتش: " + (err && err.message || "تأكد من الإنترنت"), "error"); }
+  function nameOf(id) { var x = employees.find(function (m) { return m.id === id; }); return x ? x.name : "غير معروف"; }
+  // بيجيب بيانات الفترة من السيرفر مباشرة
+  function load(run) {
+    if (!from || !to || from > to) return toast("اختر تاريخ من وإلى بشكل صحيح", "error");
+    if (!navigator.onLine) return toast("لازم تكون متصل بالإنترنت", "error");
+    setBusy(true);
+    previewRecordsRange(from, to).then(function (all) {
+      return run(all.filter(function (r) { return who === "all" || r.employeeId === who; }));
+    }).then(function () { setBusy(false); }).catch(fail);
+  }
+  var isAbsent = function (r) { return r.status === "غائب"; };
+  function pick(list) { return list.filter(function (r) { return kind === "all" || (kind === "absent" ? isAbsent(r) : !isAbsent(r)); }); }
+  function download(list) {
+    var data = { type: "attendance_period", exportedAt: new Date().toISOString(), from: from, to: to, records: list };
+    var link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+    link.download = "فترة_" + from + "_" + to + "_" + Date.now() + ".json";
+    link.click();
+  }
+  function saveProgram() {
+    load(function (list) {
+      var sel = pick(list);
+      if (!sel.length) return toast("مفيش سجلات محفوظة في الفترة دي", "error");
+      download(sel);
+      toast("✅ تم حفظ " + sel.length + " سجل");
+    });
+  }
+  function saveExcel() {
+    load(function (list) {
+      var rows = [], off = lsGet("att_off_days", [5, 6]), today = getToday();
+      if (kind !== "absent") list.filter(function (r) { return !isAbsent(r); }).forEach(function (r) {
+        rows.push({ name: nameOf(r.employeeId), date: r.date, day: dayNameAr(r.date), checkIn: r.checkIn || "-", checkOut: r.checkOut || "-", work: formatWorkHM(r.checkIn, r.checkOut), status: r.status, source: sourceLabel(r) });
+      });
+      // الغياب: أيام العمل اللي مفيهاش سجل
+      if (kind !== "att") employees.filter(function (m) { return who === "all" || m.id === who; }).forEach(function (m) {
+        var day = new Date(from + "T12:00:00Z");
+        for (; ; day.setUTCDate(day.getUTCDate() + 1)) {
+          var date = day.toISOString().slice(0, 10);
+          if (date > to || date >= today) break;
+          var rec = list.find(function (r) { return r.employeeId === m.id && r.date === date; });
+          if (rec ? !isAbsent(rec) : off.indexOf(new Date(date + "T00:00:00").getDay()) >= 0) continue;
+          rows.push({ name: m.name, date: date, day: dayNameAr(date), checkIn: "-", checkOut: "-", work: "-", status: "غائب", source: rec ? sourceLabel(rec) : "—" });
+        }
+      });
+      if (!rows.length) return toast("لا توجد بيانات", "error");
+      rows.sort(function (x, y) { return x.name.localeCompare(y.name) || x.date.localeCompare(y.date); });
+      var keys = ["name", "date", "day", "checkIn", "checkOut", "work", "status", "source"];
+      var heads = ["الموظف", "التاريخ", "اليوم", "الحضور", "الانصراف", "ساعات العمل", "الحالة", "المصدر"];
+      exportExcel({ title: "الحضور والغياب", subtitle: "من " + from + " إلى " + to, columns: keys.map(function (k, i) { return { key: k, header: heads[i], width: 18 }; }),
+        rows: rows, summaryCards: [{ label: "عدد الصفوف", value: rows.length }], filename: "حضور_وغياب_" + from + "_" + to + ".xlsx", sheetName: "الفترة", companyName: settings.companyName });
+    });
+  }
+  function remove() {
+    load(function (list) {
+      var sel = pick(list);
+      if (!sel.length) return toast(kind === "absent" ? "الغياب بيتحسب من عدم وجود سجل، فمفيش حاجة تتمسح" : "مفيش سجلات في الفترة دي", "info");
+      var msg = "هيتم مسح " + sel.length + " سجل (" + (who === "all" ? "كل الموظفين" : nameOf(who)) + ") من " + from + " إلى " + to + ".\nالأيام دي هتظهر غياب بعد المسح.\nهتنزل نسخة احتياطية الأول.\nاكتب كلمة: مسح";
+      if ((window.prompt(msg) || "").trim() !== "مسح") return toast("تم إلغاء المسح", "info");
+      download(sel);
+      var ids = new Set(sel.map(function (r) { return r.id; }));
+      return purgeRecords(sel, from, "").then(function () {
+        latest.current.setRecords(function (p) { return p.filter(function (r) { return !ids.has(r.id); }); });
+        toast("✅ تم مسح " + sel.length + " سجل");
+      });
+    });
+  }
+  function restore(ev) {
+    var f = ev.target.files[0];
+    ev.target.value = "";
+    if (!f) return;
+    if (!navigator.onLine) return toast("لازم تكون متصل بالإنترنت", "error");
+    setBusy(true);
+    f.text().then(function (text) {
+      var data = JSON.parse(text);
+      if (data.type !== "attendance_period" || !Array.isArray(data.records)) throw new Error("ده مش ملف نسخة فترة");
+      return previewRecordsRange(data.from, data.to).then(function (now) {
+        var add = data.records.filter(function (r) {
+          return r.id && r.employeeId && r.date && !now.some(function (n) { return n.id === r.id || (n.employeeId === r.employeeId && n.date === r.date); });
+        });
+        setBusy(false);
+        if (!add.length) return toast("كل السجلات دي موجودة بالفعل", "info");
+        if (!window.confirm("استرجاع " + add.length + " سجل؟")) return;
+        latest.current.setRecords(function (p) {
+          var ids = new Set(add.map(function (r) { return r.id; }));
+          return p.filter(function (r) { return !ids.has(r.id); }).concat(add);
+        });
+        toast("✅ تم استرجاع " + add.length + " سجل");
+      });
+    }).catch(fail);
+  }
+  var date = function (label, val, set) { return h("label", null, label + " ", h("input", { type: "date", style: inSt, value: val, onChange: function (ev) { set(ev.target.value); } })); };
+  var select = function (val, set, opts) { return h("select", { style: inSt, value: val, onChange: function (ev) { set(ev.target.value); } }, opts.map(function (o) { return h("option", { key: o[0], value: o[0] }, o[1]); })); };
+  var button = function (label, fn, color) { return h("button", { style: Object.assign({}, btnSt, color ? { background: color } : {}), disabled: busy, onClick: fn }, label); };
+  return h("div", { style: boxSt },
+    h("strong", null, "🗂️ حفظ أو مسح فترة محددة"),
+    h("div", { style: rowSt }, date("من", from, setFrom), date("إلى", to, setTo),
+      select(who, setWho, [["all", "كل الموظفين"]].concat(employees.map(function (m) { return [m.id, m.name]; }))),
+      select(kind, setKind, [["att", "الحضور"], ["absent", "الغياب"], ["all", "الحضور والغياب"]])),
+    h("div", { style: rowSt }, button("💾 حفظ نسخة برنامج", saveProgram), button("📊 حفظ Excel", saveExcel, "#15803d"), button("🗑️ مسح من السيستم", remove, "#dc2626"),
+      h("label", null, "استرجاع نسخة: ", h("input", { type: "file", accept: ".json", disabled: busy, onChange: restore }))),
+    busy && h("p", null, "⏳ جاري التنفيذ..."));
+}
+
+// ══════════════════════════════════════════════
+//  الأمان: حسابات Firebase Authentication
+// ══════════════════════════════════════════════
+function fbPass(p) { return p.length < 6 ? p + "#gama6" : p; }
+function loginKey(u) { return String(u).trim().toLowerCase().replace(/\//g, "_"); }
+function revokeAccess(empId, keepUid) {
+  var db = window.__fsdb;
+  return Promise.all(["users", "logins"].map(function (col) {
+    return db.collection(col).where("empId", "==", empId).get().then(function (snap) {
+      return Promise.all(snap.docs.filter(function (d) { return col === "users" ? d.id !== keepUid : !keepUid || d.data().uid !== keepUid; }).map(function (d) { return d.ref.delete(); }));
+    });
+  }));
+}
+// بينشئ حساب للموظف من غير ما يخرج المدير من حسابه
+function provisionAccount(emp, password) {
+  var db = window.__fsdb, ref = db.collection("logins").doc(loginKey(emp.username));
+  return ref.get().then(function (doc) {
+    if (doc.exists && doc.data().empId !== emp.id) throw new Error("اسم المستخدم متكرر: " + emp.username);
+    var maker = firebase.apps.find(function (a) { return a.name === "maker"; }) || firebase.initializeApp(firebase.app().options, "maker");
+    var email = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + "@gama.local";
+    return maker.auth().setPersistence(firebase.auth.Auth.Persistence.NONE).then(function () {
+      return maker.auth().createUserWithEmailAndPassword(email, fbPass(String(password)));
+    }).then(function (cred) {
+      var uid = cred.user.uid;
+      return revokeAccess(emp.id, uid).then(function () {
+        var batch = db.batch();
+        batch.set(db.collection("users").doc(uid), { role: "employee", empId: emp.id });
+        batch.set(ref, { email: email, empId: emp.id, uid: uid });
+        return batch.commit();
+      }).then(function () { return maker.auth().signOut(); });
+    });
+  });
+}
+function renameLogin(emp, oldName) {
+  var db = window.__fsdb, from = db.collection("logins").doc(loginKey(oldName)), to = db.collection("logins").doc(loginKey(emp.username));
+  if (from.id === to.id) return Promise.resolve();
+  return Promise.all([from.get(), to.get()]).then(function (d) {
+    if (!d[0].exists) return;
+    if (d[1].exists) throw new Error("اسم المستخدم متكرر: " + emp.username);
+    var batch = db.batch(); batch.set(to, d[0].data()); batch.delete(from); return batch.commit();
+  });
+}
+function accountError(err) { window.alert("⚠️ حساب الدخول ماتعملش: " + err.message); }
+// دخول المدير أو الموظف
+function secureLogin(role, username, password) {
+  var auth = firebase.auth(), db = window.__fsdb;
+  var back = function (err) { return auth.signInAnonymously().then(function () { throw err; }); };
+  var emailP = role === "admin" ? Promise.resolve(username.trim()) : db.collection("logins").doc(loginKey(username)).get().then(function (d) {
+    if (!d.exists) throw new Error("bad");
+    return d.data().email;
+  });
+  return emailP.then(function (email) {
+    return auth.signInWithEmailAndPassword(email, role === "admin" ? password : fbPass(password));
+  }).then(function (cred) {
+    return db.collection("users").doc(cred.user.uid).get().then(function (d) {
+      var info = d.data();
+      if (!info || info.role !== role) throw new Error("bad");
+      if (role === "admin") return {};
+      return db.collection("employees").doc(info.empId).get().then(function (e) {
+        if (!e.exists) throw new Error("bad");
+        return e.data();
+      });
+    }).catch(back);
+  });
+}
+// زرار نقل الحسابات القديمة (يتستخدم مرة واحدة)
+function SecurityCard(props) {
+  var s = React.useState(false), busy = s[0], setBusy = s[1];
+  var old = props.employees.filter(function (e) { return e.password; });
+  function run() {
+    setBusy(true);
+    var db = window.__fsdb, failed = [];
+    old.reduce(function (p, emp) {
+      return p.then(function () {
+        return provisionAccount(emp, emp.password).then(function () {
+          var clean = Object.assign({}, emp); delete clean.password;
+          return db.collection("employees").doc(emp.id).set(clean);
+        }).catch(function (e) { failed.push(emp.name + ": " + e.message); });
+      });
+    }, Promise.resolve()).then(function () {
+      return db.collection("settings").doc("main").update({ adminPassword: firebase.firestore.FieldValue.delete(), adminUsername: firebase.firestore.FieldValue.delete() });
+    }).catch(function (e) { failed.push(e.message); }).then(function () {
+      setBusy(false);
+      window.alert(failed.length ? "فيه مشاكل:\n" + failed.join("\n") : "✅ تم نقل كل الحسابات");
+    });
+  }
+  if (!old.length) return null;
+  return React.createElement("div", { style: { background: "#fef3c7", borderRadius: 14, padding: 16, marginBottom: 20 } },
+    React.createElement("strong", null, "🔐 فيه " + old.length + " موظف لسه بالنظام القديم"), " ",
+    React.createElement("button", { onClick: run, disabled: busy, style: btnSt }, busy ? "⏳ جاري النقل..." : "انقل الحسابات"));
+}
+
 function TabMonthlyReport(props) {
   var employees = props.employees, settings = props.settings;
   var a = useState(""), selEmp = a[0], setSelEmp = a[1];
@@ -6369,14 +6571,6 @@ function TabSettings(_ref17) {
     key: "companyName",
     label: "اسم الشركة",
     type: "text"
-  }, {
-    key: "adminUsername",
-    label: "يوزر المدير",
-    type: "text"
-  }, {
-    key: "adminPassword",
-    label: "باسورد المدير",
-    type: "password"
   }].map(function (f) {
     return /*#__PURE__*/React.createElement("div", {
       key: f.key,
@@ -7824,7 +8018,7 @@ function AdminDashboard(_ref20) {
     rejectDevice: rejectDevice,
     deleteDevice: deleteDevice,
     toast: toast
-  }), tab === "attendance" && React.createElement("div", null, React.createElement(ImportPanel, {employees: employees, records: records, setRecords: setRecords, settings: settings, shifts: shifts, toast: toast}), /*#__PURE__*/React.createElement(TabAttendance, {
+  }), tab === "attendance" && React.createElement("div", null, React.createElement(SecurityCard, {employees: employees}), React.createElement(PeriodPanel, {employees: employees, setRecords: setRecords, settings: settings, toast: toast}), React.createElement(ImportPanel, {employees: employees, records: records, setRecords: setRecords, settings: settings, shifts: shifts, toast: toast}), /*#__PURE__*/React.createElement(TabAttendance, {
     employees: employees,
     records: records,
     toast: toast,
@@ -10235,6 +10429,7 @@ function App() {
     setAdminBypass(false);
   }
   function handleLogout() {
+    firebase.auth().signOut().then(function () { return firebase.auth().signInAnonymously(); });
     setUser(null);
     setAdminBypass(false);
   }
