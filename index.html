@@ -4669,659 +4669,283 @@ function TabAttendance(_ref10) {
 }
 
 // ══════════════════════════════════════════════
-//  TAB: MONTHLY REPORT
+//  استيراد البصمة من ملف خارجي + تقرير من/إلى
 // ══════════════════════════════════════════════
-function TabMonthlyReport(_ref11) {
-  var employees = _ref11.employees,
-    records = _ref11.records,
-    settings = _ref11.settings,
-    toast = _ref11.toast,
-    shifts = _ref11.shifts,
-    branches = _ref11.branches;
-  var _useState69 = useState(""),
-    _useState70 = _slicedToArray(_useState69, 2),
-    selEmp = _useState70[0],
-    setSelEmp = _useState70[1];
-  var _useState71 = useState(String(new Date().getMonth() + 1).padStart(2, "0")),
-    _useState72 = _slicedToArray(_useState71, 2),
-    selMonth = _useState72[0],
-    setSelMonth = _useState72[1];
-  var _useState73 = useState(String(new Date().getFullYear())),
-    _useState74 = _slicedToArray(_useState73, 2),
-    selYear = _useState74[0],
-    setSelYear = _useState74[1];
-  var _useState75 = useState(null),
-    _useState76 = _slicedToArray(_useState75, 2),
-    report = _useState76[0],
-    setReport = _useState76[1];
-  var _useState77 = useState("all"),
-    _useState78 = _slicedToArray(_useState77, 2),
-    filterBranch = _useState78[0],
-    setFilterBranch = _useState78[1];
-  // تحميل بيانات الشهر المختار لو أقدم من النافذة
-  var loadingOld = useEnsureRecords(selYear + "-" + selMonth + "-01", selYear + "-" + selMonth + "-31", toast);
-  var months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
-  var years = ["2024", "2025", "2026", "2027"];
-
-  // موظفين مفلترين بالفرع
-  var filteredEmps = filterBranch === "all" ? employees : employees.filter(function (e) {
-    return e.branchId === filterBranch;
+var h = React.createElement;
+function lsGet(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v === null ? d : v; } catch (e) { return d; } }
+function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function toMin(t) { var p = t.split(":"); return +p[0] * 60 + +p[1]; }
+function hm(m) { m = Math.max(0, Math.round(m)); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); }
+function shiftOf(emp, shifts, settings) {
+  var s = (shifts || []).find(function (x) { return emp && x.id === emp.shiftId; });
+  return { name: s ? s.name : "الدوام الأساسي", start: s && s.start || settings.workStart, end: s && s.end || settings.workEnd, tolerance: Number(s ? s.tolerance : settings.lateTolerance) };
+}
+// كل حسابات اليوم الواحد في مكان واحد
+function calcDay(date, rec, sh, offDays, minOT) {
+  var off = offDays.indexOf(new Date(date + "T00:00:00").getDay()) >= 0;
+  var r = { work: 0, late: 0, early: 0, over: 0, status: off ? "راحة" : "غائب" };
+  if (!rec) return r;
+  if (rec.status === "إجازة") { r.status = "إجازة"; return r; }
+  if (!rec.checkIn) return r;
+  r.late = off ? 0 : calcLateMinutes(rec.checkIn, sh.start, sh.tolerance);
+  r.status = r.late > 0 ? "متأخر" : "حاضر";
+  if (!rec.checkOut) return r;
+  r.work = calcWorkMinutes(rec.checkIn, rec.checkOut);
+  var s = toMin(sh.start), e = toMin(sh.end), i = toMin(rec.checkIn);
+  if (e <= s) e += 1440;
+  if (i - s < -720) i += 1440; else if (i - s > 720) i -= 1440;
+  var o = i + r.work;
+  r.early = off ? 0 : Math.max(0, e - o);
+  r.over = off ? r.work : Math.max(0, o - Math.max(e, i));
+  if (r.over < minOT) r.over = 0;
+  return r;
+}
+function sourceLabel(rec) {
+  if (!rec) return "—";
+  if (rec.source === "excel" || rec.source === "pdf") return "ملف " + (rec.source === "pdf" ? "PDF" : "Excel") + " خارجي" + (rec.editedInImport ? " (معدل)" : "");
+  return rec.addedByAdmin ? "السيستم (إدخال يدوي)" : "السيستم (بصمة)";
+}
+// ─── قراءة الملفات ───
+function parseDate(v) {
+  if (typeof v === "number" && v > 30000) { var c = XLSX.SSF.parse_date_code(v); return c.y + "-" + String(c.m).padStart(2, "0") + "-" + String(c.d).padStart(2, "0"); }
+  var s = String(v).trim(), m = s.match(/(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/), y, mo, d;
+  if (m) { y = m[1]; mo = m[2]; d = m[3]; } else { m = s.match(/(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})/); if (!m) return null; y = m[3]; mo = m[2]; d = m[1]; }
+  return +mo <= 12 && +d <= 31 ? y + "-" + String(mo).padStart(2, "0") + "-" + String(d).padStart(2, "0") : null;
+}
+function parseTimes(v) {
+  if (typeof v === "number") { var f = v % 1; return f > 0 || v === 0 ? [Math.round(f * 1440) % 1440] : []; }
+  var out = [], re = /(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|ص|م)?/gi, m;
+  while (m = re.exec(String(v))) {
+    var hr = +m[1], ap = (m[3] || "").toUpperCase();
+    if (ap === "PM" || ap === "م") hr = hr % 12 + 12; else if (ap === "AM" || ap === "ص") hr = hr % 12;
+    if (hr < 24 && +m[2] < 60) out.push(hr * 60 + +m[2]);
+  }
+  return out;
+}
+function parseSheetRows(rows) {
+  for (var i = 0; i < rows.length; i++) {
+    var head = (rows[i] || []).map(function (x) { return String(x || "").trim(); });
+    var find = function (re) { return head.findIndex(function (x) { return re.test(x); }); };
+    var n = find(/^(name|الاسم|اسم الموظف|الموظف)$/i), d = find(/^(date|التاريخ)$/i);
+    if (n < 0 || d < 0) continue;
+    var sub = (rows[i + 1] || []).map(function (x) { return String(x || ""); }), cols = [];
+    var isTime = /on-?duty|off-?duty|check|^\s*(ال)?(حضور|انصراف)|^time$/i;
+    for (var c = 0; c < Math.max(head.length, sub.length); c++) if (isTime.test(head[c] || "") || isTime.test(sub[c] || "")) cols.push(c);
+    var out = [];
+    rows.slice(i + 1).forEach(function (row) {
+      var date = parseDate(row[d] || ""), name = String(row[n] || "").trim();
+      if (!date || !name) return;
+      var t = [];
+      cols.forEach(function (c) { if (row[c] !== "" && row[c] != null) t = t.concat(parseTimes(row[c])); });
+      out.push({ name: name, date: date, times: t });
+    });
+    return out;
+  }
+  throw new Error("مش لاقي أعمدة الاسم والتاريخ في الملف");
+}
+function loadPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve();
+  var base = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+  return new Promise(function (res, rej) {
+    var s = document.createElement("script");
+    s.src = base + "pdf.min.js";
+    s.onload = function () { window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.js"; res(); };
+    s.onerror = function () { rej(new Error("تعذر تحميل قارئ PDF — راجع الإنترنت")); };
+    document.head.appendChild(s);
   });
-  function generateReport() {
-    if (loadingOld) {
-      toast("⏳ جاري تحميل بيانات الشهر... حاول بعد ثواني", "info");
-      return;
-    }
-    if (!selEmp) {
-      toast("اختر موظفاً أولاً", "error");
-      return;
-    }
-    var emp = employees.find(function (e) {
-      return e.id === selEmp;
-    });
-    var empShift = shifts === null || shifts === void 0 ? void 0 : shifts.find(function (s) {
-      return s.id === (emp === null || emp === void 0 ? void 0 : emp.shiftId);
-    });
-    var shiftStart = (empShift === null || empShift === void 0 ? void 0 : empShift.start) || settings.workStart;
-    var shiftEnd = (empShift === null || empShift === void 0 ? void 0 : empShift.end) || settings.workEnd;
-    var tolerance = empShift ? Number(empShift.tolerance) : Number(settings.lateTolerance);
-    var prefix = "".concat(selYear, "-").concat(selMonth);
-    var daysInMonth = new Date(Number(selYear), Number(selMonth), 0).getDate();
-    var rows = [];
-    var _loop = function _loop() {
-      var dateStr = "".concat(prefix, "-").concat(String(d).padStart(2, "0"));
-      var dayOfWeek = new Date(dateStr + "T00:00:00").getDay();
-      var rec = records.find(function (r) {
-        return r.employeeId === selEmp && r.date === dateStr;
+}
+function parsePdf(buf) {
+  return loadPdfJs().then(function () { return window.pdfjsLib.getDocument({ data: buf }).promise; }).then(function (pdf) {
+    var pages = [];
+    for (var p = 1; p <= pdf.numPages; p++) pages.push(pdf.getPage(p).then(function (pg) { return pg.getTextContent(); }));
+    return Promise.all(pages);
+  }).then(function (pages) {
+    var out = [];
+    pages.forEach(function (pg) {
+      var lines = {};
+      pg.items.forEach(function (it) { if (it.str.trim()) { var y = Math.round(it.transform[5] / 3); (lines[y] = lines[y] || []).push(it); } });
+      Object.keys(lines).forEach(function (y) {
+        var text = lines[y].sort(function (a, b) { return a.transform[4] - b.transform[4]; }).map(function (i) { return i.str.trim(); }).join(" ");
+        var m = text.match(/\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}[-\/]\d{1,2}[-\/]\d{4}/);
+        if (!m) return;
+        var name = text.slice(0, m.index).replace(/^\s*\d+\s+/, "").replace(/\s+Company\s*$/i, "").trim();
+        var date = parseDate(m[0]);
+        if (name && date && !/Stat\.?Date|~/i.test(text)) out.push({ name: name, date: date, times: parseTimes(text.slice(m.index + m[0].length)) });
       });
-      // الجمعة/السبت بيتشالوا من التقرير بس لو مفيش سجل حضور فيهم فعلاً (يوم راحة حقيقي)
-      // لو الموظف بصم حضور/انصراف في الجمعة أو السبت، لازم يتحسب زي أي يوم عادي
-      if ((dayOfWeek === 5 || dayOfWeek === 6) && !rec) return 1; // continue
-      var late = rec ? calcLateMinutes(rec.checkIn, shiftStart, tolerance) : 0;
-      rows.push({
-        date: dateStr,
-        day: dayNameAr(dateStr),
-        checkIn: (rec === null || rec === void 0 ? void 0 : rec.checkIn) || null,
-        checkOut: (rec === null || rec === void 0 ? void 0 : rec.checkOut) || null,
-        workHours: rec ? calcWorkHours(rec.checkIn, rec.checkOut) : "-",
-        lateMinutes: late,
-        status: rec ? late > 0 ? "متأخر" : "حاضر" : "غائب"
+    });
+    if (!out.length) throw new Error("الـ PDF مفيهوش نص مقروء (غالباً صورة سكانر) — استخدم ملف Excel");
+    return out;
+  });
+}
+// ─── تجميع البصمات لكل موظف ويوم عمل (مع الوردية الليلية) ───
+function buildDays(raw, map, employees, shifts, settings, cutoff) {
+  var g = {};
+  raw.forEach(function (row) {
+    var id = map[row.name];
+    if (!id) return;
+    row.times.forEach(function (t) {
+      var date = row.date;
+      if (t < cutoff) { var d = new Date(date + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - 1); date = d.toISOString().slice(0, 10); t += 1440; }
+      (g[id + "|" + date] = g[id + "|" + date] || []).push(t);
+    });
+  });
+  var clock = function (t) { return hm(t % 1440).padStart(5, "0"); };
+  return Object.keys(g).map(function (key) {
+    var p = key.split("|"), t = g[key].sort(function (a, b) { return a - b; });
+    var first = t[0], last = t[t.length - 1], x = { key: key, employeeId: p[0], date: p[1], checkIn: "", checkOut: "", warn: "" };
+    if (last - first > 5) { x.checkIn = clock(first); x.checkOut = clock(last); }
+    else {
+      var sh = shiftOf(employees.find(function (e) { return e.id === p[0]; }), shifts, settings);
+      var dist = function (a) { var v = Math.abs(first % 1440 - toMin(a)); return Math.min(v, 1440 - v); };
+      if (dist(sh.end) < dist(sh.start)) { x.checkOut = clock(first); x.warn = "ناقص الحضور"; }
+      else { x.checkIn = clock(first); x.warn = "ناقص الانصراف"; }
+    }
+    return x;
+  }).sort(function (a, b) { return a.employeeId.localeCompare(b.employeeId) || a.date.localeCompare(b.date); });
+}
+var boxSt = { background: "white", borderRadius: 14, padding: 16, marginBottom: 20, boxShadow: "0 2px 10px rgba(0,0,0,0.06)" };
+var inSt = { padding: "7px 9px", border: "1px solid #cbd5e1", borderRadius: 8, fontFamily: "inherit", fontSize: 13 };
+var btnSt = { padding: "9px 16px", border: 0, borderRadius: 8, background: "#1e3a5f", color: "white", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
+var rowSt = { display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 10 };
+function simpleTable(heads, rows) {
+  return h("div", { style: { overflow: "auto", maxHeight: 460, marginTop: 12 } }, h("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13, whiteSpace: "nowrap" } },
+    h("thead", null, h("tr", null, heads.map(function (x) { return h("th", { key: x, style: { padding: 8, background: "#f1f5f9", textAlign: "right" } }, x); }))),
+    h("tbody", null, rows.map(function (r) { return h("tr", { key: r.key }, r.cells.map(function (c, i) { return h("td", { key: i, style: { padding: "6px 8px", borderBottom: "1px solid #f1f5f9" } }, c); })); }))));
+}
+function ImportPanel(props) {
+  var employees = props.employees, records = props.records, toast = props.toast;
+  var st = useState(null), file = st[0], setFile = st[1];
+  var mp = useState({}), map = mp[0], setMap = mp[1];
+  var ed = useState({}), edits = ed[0], setEdits = ed[1];
+  var rp = useState(false), replace = rp[0], setReplace = rp[1];
+  var co = useState("05:00"), cutoff = co[0], setCutoff = co[1];
+  var dates = file ? file.rows.map(function (r) { return r.date; }).sort() : [];
+  var loading = useEnsureRecords(dates[0] || "", dates[dates.length - 1] || "", toast);
+  var names = file ? Array.from(new Set(file.rows.map(function (r) { return r.name; }))) : [];
+  function onFile(e) {
+    var f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    var isPdf = /\.pdf$/i.test(f.name);
+    f.arrayBuffer().then(function (buf) {
+      if (isPdf) return parsePdf(buf);
+      var wb = XLSX.read(buf, { type: "array" });
+      return parseSheetRows(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: "", raw: true }));
+    }).then(function (rows) {
+      var saved = lsGet("att_import_map", {}), m = {};
+      rows.forEach(function (r) {
+        var low = r.name.toLowerCase();
+        var emp = employees.find(function (x) { return x.id === saved[r.name]; }) ||
+          employees.find(function (x) { return [x.name, x.username].some(function (v) { return String(v || "").trim().toLowerCase() === low; }); });
+        m[r.name] = emp ? emp.id : "";
       });
-    };
-    for (var d = 1; d <= daysInMonth; d++) {
-      if (_loop()) continue;
-    }
-    var present = rows.filter(function (r) {
-      return r.status !== "غائب";
-    }).length;
-    var absent = rows.filter(function (r) {
-      return r.status === "غائب";
-    }).length;
-    var late = rows.filter(function (r) {
-      return r.status === "متأخر";
-    }).length;
-    var totalLateMin = rows.reduce(function (a, r) {
-      return a + r.lateMinutes;
-    }, 0);
-    var totalHoursMin = rows.reduce(function (a, r) {
-      if (!r.checkIn || !r.checkOut) return a;
-      var _r$checkIn$split$map = r.checkIn.split(":").map(Number),
-        _r$checkIn$split$map2 = _slicedToArray(_r$checkIn$split$map, 2),
-        ih = _r$checkIn$split$map2[0],
-        im = _r$checkIn$split$map2[1];
-      var _r$checkOut$split$map = r.checkOut.split(":").map(Number),
-        _r$checkOut$split$map2 = _slicedToArray(_r$checkOut$split$map, 2),
-        oh = _r$checkOut$split$map2[0],
-        om = _r$checkOut$split$map2[1];
-      var diff = oh * 60 + om - (ih * 60 + im);
-      if (diff <= 0) diff += 24 * 60; // شيفت يعدي منتصف الليل
-      if (diff > 24 * 60) return a; // بيانات غلط — نتجاهلها
-      return a + diff;
-    }, 0);
-    var attendanceRate = rows.length > 0 ? Math.round(present / rows.length * 100) : 0;
-    setReport({
-      emp: emp,
-      empShift: empShift,
-      rows: rows,
-      present: present,
-      absent: absent,
-      late: late,
-      totalLateMin: totalLateMin,
-      totalHours: Math.floor(totalHoursMin / 60),
-      totalMin: totalHoursMin % 60,
-      attendanceRate: attendanceRate,
-      month: months[Number(selMonth) - 1],
-      year: selYear,
-      shiftStart: shiftStart,
-      shiftEnd: shiftEnd,
-      tolerance: tolerance
-    });
+      setMap(m); setEdits({}); setFile({ name: f.name, type: isPdf ? "pdf" : "excel", rows: rows });
+    }).catch(function (err) { toast("تعذرت قراءة الملف: " + err.message, "error"); });
   }
-  function exportReport() {
-    if (!report) return;
-    var columns = [{
-      key: "date",
-      header: "التاريخ",
-      width: 14
-    }, {
-      key: "day",
-      header: "اليوم",
-      width: 12
-    }, {
-      key: "checkIn",
-      header: "الحضور",
-      width: 10
-    }, {
-      key: "checkOut",
-      header: "الانصراف",
-      width: 10
-    }, {
-      key: "workHours",
-      header: "ساعات العمل",
-      width: 14
-    }, {
-      key: "lateMinutes",
-      header: "التأخير (دقيقة)",
-      width: 14
-    }, {
-      key: "status",
-      header: "الحالة",
-      width: 12
-    }];
-    var rows = report.rows.map(function (r) {
-      return {
-        date: r.date,
-        day: r.day,
-        checkIn: r.checkIn || "-",
-        checkOut: r.checkOut || "-",
-        workHours: r.workHours,
-        lateMinutes: r.lateMinutes || 0,
-        status: r.status
-      };
+  var days = file ? buildDays(file.rows, map, employees, props.shifts, props.settings, cutoff ? toMin(cutoff) : 0).map(function (x) {
+    var e = edits[x.key] || {};
+    var old = records.find(function (r) { return r.employeeId === x.employeeId && r.date === x.date; });
+    return Object.assign({}, x, e, { edited: !!edits[x.key], old: old });
+  }) : [];
+  var ready = days.filter(function (x) { return x.checkIn && !x.skip && (!x.old || replace); });
+  function save() {
+    if (loading) return toast("⏳ جاري تحميل السجلات القديمة... حاول بعد ثواني", "info");
+    if (!ready.length) return toast("مفيش سجلات جاهزة للحفظ", "error");
+    if (!window.confirm("هيتم حفظ " + ready.length + " سجل. متأكد؟")) return;
+    var add = ready.map(function (x) {
+      var emp = employees.find(function (e) { return e.id === x.employeeId; });
+      var sh = shiftOf(emp, props.shifts, props.settings);
+      var off = lsGet("att_off_days", [5, 6]).indexOf(new Date(x.date + "T00:00:00").getDay()) >= 0;
+      var late = off ? 0 : calcLateMinutes(x.checkIn, sh.start, sh.tolerance);
+      return { id: x.old ? x.old.id : generateId(), employeeId: x.employeeId, date: x.date, checkIn: x.checkIn, checkOut: x.checkOut || null,
+        status: late > 0 ? "متأخر" : "حاضر", lateMinutes: late, notes: "استيراد: " + file.name, source: file.type, sourceFile: file.name, editedInImport: x.edited };
     });
-    exportExcel({
-      title: "\u062A\u0642\u0631\u064A\u0631 \u0634\u0647\u0631\u064A \u2014 ".concat(report.emp.name),
-      subtitle: "".concat(report.month, " ").concat(report.year, " | ").concat(report.empShift ? report.empShift.name : "", " | \u062F\u0648\u0627\u0645 ").concat(report.shiftStart, "\u2013").concat(report.shiftEnd, " | \u0633\u0645\u0627\u062D ").concat(report.tolerance, "\u062F"),
-      columns: columns,
-      rows: rows,
-      summaryCards: [{
-        label: "أيام الحضور",
-        value: report.present
-      }, {
-        label: "أيام الغياب",
-        value: report.absent
-      }, {
-        label: "أيام التأخير",
-        value: report.late
-      }, {
-        label: "إجمالي التأخير",
-        value: "".concat(report.totalLateMin, "\u062F")
-      }, {
-        label: "إجمالي الساعات",
-        value: "".concat(report.totalHours, "\u0633 ").concat(report.totalMin, "\u062F")
-      }, {
-        label: "نسبة الانتظام",
-        value: "".concat(report.attendanceRate, "%")
-      }],
-      filename: "\u062A\u0642\u0631\u064A\u0631_".concat(report.emp.name, "_").concat(report.month, "_").concat(report.year, ".xlsx"),
-      sheetName: report.month
-    });
-    toast("✅ تم تصدير Excel الملون");
+    var ids = new Set(add.map(function (r) { return r.id; }));
+    props.setRecords(function (p) { return p.filter(function (r) { return !ids.has(r.id); }).concat(add); });
+    lsSet("att_import_map", Object.assign(lsGet("att_import_map", {}), map));
+    toast("✅ تم استيراد " + add.length + " سجل");
+    setFile(null);
   }
-  function printReport() {
-    if (!report) return;
-    var columns = [{
-      key: "date",
-      header: "التاريخ"
-    }, {
-      key: "day",
-      header: "اليوم"
-    }, {
-      key: "checkIn",
-      header: "الحضور"
-    }, {
-      key: "checkOut",
-      header: "الانصراف"
-    }, {
-      key: "workHours",
-      header: "ساعات العمل"
-    }, {
-      key: "lateMinutes",
-      header: "التأخير"
-    }, {
-      key: "status",
-      header: "الحالة"
-    }];
-    var rows = report.rows.map(function (r) {
-      return {
-        date: r.date,
-        day: r.day,
-        checkIn: r.checkIn || "—",
-        checkOut: r.checkOut || "—",
-        workHours: r.workHours,
-        lateMinutes: r.lateMinutes > 0 ? "".concat(r.lateMinutes, " \u062F") : "—",
-        status: r.status
-      };
-    });
-    exportPDF({
-      title: "\u062A\u0642\u0631\u064A\u0631 \u0634\u0647\u0631\u064A \u2014 ".concat(report.emp.name),
-      subtitle: "".concat(report.month, " ").concat(report.year, "  |  ").concat(report.empShift ? report.empShift.name : "", "  |  \u062F\u0648\u0627\u0645 ").concat(report.shiftStart, "\u2013").concat(report.shiftEnd, "  |  \u0633\u0645\u0627\u062D ").concat(report.tolerance, "\u062F"),
-      columns: columns,
-      rows: rows,
-      summaryCards: [{
-        label: "أيام الحضور",
-        value: report.present,
-        bg: COLORS.mint,
-        color: COLORS.green,
-        border: COLORS.green
-      }, {
-        label: "أيام الغياب",
-        value: report.absent,
-        bg: COLORS.rose,
-        color: COLORS.red,
-        border: COLORS.red
-      }, {
-        label: "أيام التأخير",
-        value: report.late,
-        bg: COLORS.yellow,
-        color: COLORS.orange,
-        border: COLORS.orange
-      }, {
-        label: "إجمالي التأخير",
-        value: "".concat(report.totalLateMin, "\u062F"),
-        bg: [245, 243, 255],
-        color: COLORS.purple,
-        border: COLORS.purple
-      }, {
-        label: "إجمالي الساعات",
-        value: "".concat(report.totalHours, "\u0633"),
-        bg: COLORS.altRow,
-        color: COLORS.navy,
-        border: COLORS.navy
-      }, {
-        label: "نسبة الانتظام",
-        value: "".concat(report.attendanceRate, "%"),
-        bg: COLORS.light,
-        color: COLORS.cyan,
-        border: COLORS.cyan
-      }],
-      filename: "\u062A\u0642\u0631\u064A\u0631_".concat(report.emp.name, "_").concat(report.month, "_").concat(report.year, ".pdf"),
-      companyName: settings === null || settings === void 0 ? void 0 : settings.companyName,
-      companyLogo: settings === null || settings === void 0 ? void 0 : settings.companyLogo
-    });
-    toast("✅ تم فتح نافذة الطباعة");
+  function edit(x, k, v) { var n = Object.assign({}, edits); n[x.key] = Object.assign({}, n[x.key]); n[x.key][k] = v; setEdits(n); }
+  return h("div", { style: boxSt },
+    h("strong", null, "📥 استيراد حضور وانصراف من Excel أو PDF"),
+    h("div", { style: rowSt }, h("input", { type: "file", accept: ".xls,.xlsx,.csv,.pdf", onChange: onFile })),
+    file && h("div", null,
+      h("p", { style: { fontSize: 13 } }, "اربط كل اسم في الملف بموظف على السيستم (الأسماء غير المربوطة مش هتتحفظ):"),
+      h("div", { style: rowSt }, names.map(function (n) {
+        return h("label", { key: n, style: { fontSize: 13 } }, n, " ← ", h("select", { style: inSt, value: map[n] || "", onChange: function (e) { var m = Object.assign({}, map); m[n] = e.target.value; setMap(m); setEdits({}); } },
+          h("option", { value: "" }, "— تجاهل —"), employees.map(function (x) { return h("option", { key: x.id, value: x.id }, x.name); })));
+      })),
+      h("div", { style: rowSt },
+        h("label", null, "البصمة قبل الساعة ", h("input", { type: "time", style: inSt, value: cutoff, onChange: function (e) { setCutoff(e.target.value); setEdits({}); } }), " تتبع اليوم السابق"),
+        h("label", null, h("input", { type: "checkbox", checked: replace, onChange: function (e) { setReplace(e.target.checked); } }), " استبدال السجلات الموجودة")),
+      simpleTable(["حفظ", "الموظف", "التاريخ", "اليوم", "الحضور", "الانصراف", "ملاحظة"], days.map(function (x) {
+        var emp = employees.find(function (e) { return e.id === x.employeeId; });
+        var time = function (k) { return h("input", { type: "time", style: inSt, value: x[k], onChange: function (e) { edit(x, k, e.target.value); } }); };
+        var note = !x.checkIn ? "⚠️ اكتب وقت الحضور وإلا مش هيتحفظ" : !x.checkOut ? "⚠️ ناقص الانصراف" : x.warn ? "✏️ راجع الوقت" : "✅";
+        return { key: x.key, cells: [h("input", { type: "checkbox", checked: !x.skip, onChange: function (e) { edit(x, "skip", !e.target.checked); } }),
+          emp ? emp.name : "", x.date, dayNameAr(x.date), time("checkIn"), time("checkOut"), x.old ? (replace ? "هيستبدل سجل موجود" : "موجود بالفعل — مش هيتغير") : note] };
+      })),
+      h("div", { style: rowSt }, h("button", { style: btnSt, onClick: save }, "حفظ " + ready.length + " سجل"),
+        h("button", { style: Object.assign({}, btnSt, { background: "#64748b" }), onClick: function () { setFile(null); } }, "إلغاء"))));
+}
+function TabMonthlyReport(props) {
+  var employees = props.employees, settings = props.settings;
+  var a = useState(""), selEmp = a[0], setSelEmp = a[1];
+  var b = useState(getToday().slice(0, 8) + "01"), from = b[0], setFrom = b[1];
+  var c = useState(getToday()), to = c[0], setTo = c[1];
+  var d = useState(lsGet("att_off_days", [5, 6])), offDays = d[0], setOff = d[1];
+  var e = useState(lsGet("att_min_ot", 0)), minOT = e[0], setMinOT = e[1];
+  var loading = useEnsureRecords(from, to, props.toast);
+  var emp = employees.find(function (x) { return x.id === selEmp; });
+  var sh = shiftOf(emp, props.shifts, settings);
+  var rows = [], sum = { present: 0, absent: 0, lateDays: 0, late: 0, early: 0, over: 0, work: 0, sys: 0, ext: 0, open: 0 };
+  if (emp && from && to && from <= to && !loading) {
+    var day = new Date(from + "T12:00:00Z"), today = getToday();
+    for (var n = 0; n < 1100; n++, day.setUTCDate(day.getUTCDate() + 1)) {
+      var date = day.toISOString().slice(0, 10);
+      if (date > to || date > today) break;
+      var rec = props.records.find(function (r) { return r.employeeId === selEmp && r.date === date; });
+      var x = calcDay(date, rec, sh, offDays, minOT);
+      if (x.status === "راحة") continue;
+      if (x.status === "غائب" && date === today) continue;
+      if (x.status === "غائب") sum.absent++;
+      if (x.status === "حاضر" || x.status === "متأخر") sum.present++;
+      if (x.late) { sum.lateDays++; sum.late += x.late; }
+      sum.early += x.early; sum.over += x.over; sum.work += x.work;
+      if (rec) { if (rec.source === "excel" || rec.source === "pdf") sum.ext++; else sum.sys++; if (rec.checkIn && !rec.checkOut) sum.open++; }
+      rows.push({ date: date, day: dayNameAr(date), checkIn: rec && rec.checkIn || "—", checkOut: rec && rec.checkOut || "—", work: x.work ? hm(x.work) : "—",
+        late: x.late || "—", early: x.early || "—", over: x.over ? hm(x.over) : "—", status: x.status, source: sourceLabel(rec) });
+    }
   }
-  var statusStyle = function statusStyle(s) {
-    return {
-      padding: "2px 8px",
-      borderRadius: 20,
-      fontSize: 11,
-      fontWeight: "700",
-      background: s === "حاضر" ? "#f0fdf4" : s === "متأخر" ? "#fffbeb" : "#fef2f2",
-      color: s === "حاضر" ? "#16a34a" : s === "متأخر" ? "#d97706" : "#dc2626"
-    };
-  };
-  return /*#__PURE__*/React.createElement("div", null, loadingOld && /*#__PURE__*/React.createElement(RecordsWindowNote, {
-    loading: true
-  }), /*#__PURE__*/React.createElement("h2", {
-    style: {
-      margin: "0 0 20px",
-      color: "#1e3a5f",
-      fontSize: 20,
-      fontWeight: "800"
-    }
-  }, "\uD83D\uDCC8 \u0627\u0644\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u0634\u0647\u0631\u064A \u0644\u0644\u0645\u0648\u0638\u0641"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      background: "white",
-      borderRadius: 14,
-      padding: 20,
-      marginBottom: 20,
-      boxShadow: "0 2px 10px rgba(0,0,0,0.06)"
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 12,
-      flexWrap: "wrap",
-      alignItems: "flex-end"
-    }
-  }, branches && branches.length > 0 && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    style: {
-      display: "block",
-      marginBottom: 5,
-      fontSize: 13,
-      fontWeight: "700",
-      color: "#374151"
-    }
-  }, "\u0627\u0644\u0641\u0631\u0639"), /*#__PURE__*/React.createElement("select", {
-    value: filterBranch,
-    onChange: function onChange(e) {
-      setFilterBranch(e.target.value);
-      setSelEmp("");
-      setReport(null);
-    },
-    style: {
-      padding: "9px 12px",
-      border: "2px solid #e2e8f0",
-      borderRadius: 8,
-      fontSize: 14,
-      fontFamily: "Cairo, Arial",
-      minWidth: 150,
-      background: filterBranch !== "all" ? "#eff6ff" : "white",
-      borderColor: filterBranch !== "all" ? "#2563a8" : "#e2e8f0"
-    }
-  }, /*#__PURE__*/React.createElement("option", {
-    value: "all"
-  }, "\uD83C\uDFEA \u0643\u0644 \u0627\u0644\u0641\u0631\u0648\u0639"), branches.map(function (b) {
-    return /*#__PURE__*/React.createElement("option", {
-      key: b.id,
-      value: b.id
-    }, "\uD83C\uDFEA ", b.name);
-  }))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    style: {
-      display: "block",
-      marginBottom: 5,
-      fontSize: 13,
-      fontWeight: "700",
-      color: "#374151"
-    }
-  }, "\u0627\u062E\u062A\u0631 \u0627\u0644\u0645\u0648\u0638\u0641"), /*#__PURE__*/React.createElement("select", {
-    value: selEmp,
-    onChange: function onChange(e) {
-      return setSelEmp(e.target.value);
-    },
-    style: {
-      padding: "9px 12px",
-      border: "2px solid #e2e8f0",
-      borderRadius: 8,
-      fontSize: 14,
-      fontFamily: "Cairo, Arial",
-      minWidth: 200
-    }
-  }, /*#__PURE__*/React.createElement("option", {
-    value: ""
-  }, "\u2014 \u0627\u062E\u062A\u0631 \u0645\u0648\u0638\u0641\u0627\u064B \u2014"), filteredEmps.map(function (e) {
-    var sh = shifts === null || shifts === void 0 ? void 0 : shifts.find(function (s) {
-      return s.id === e.shiftId;
-    });
-    return /*#__PURE__*/React.createElement("option", {
-      key: e.id,
-      value: e.id
-    }, e.name, sh ? " \u2014 ".concat(sh.name) : "");
-  }))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    style: {
-      display: "block",
-      marginBottom: 5,
-      fontSize: 13,
-      fontWeight: "700",
-      color: "#374151"
-    }
-  }, "\u0627\u0644\u0634\u0647\u0631"), /*#__PURE__*/React.createElement("select", {
-    value: selMonth,
-    onChange: function onChange(e) {
-      return setSelMonth(e.target.value);
-    },
-    style: {
-      padding: "9px 12px",
-      border: "2px solid #e2e8f0",
-      borderRadius: 8,
-      fontSize: 14,
-      fontFamily: "Cairo, Arial"
-    }
-  }, months.map(function (m, i) {
-    return /*#__PURE__*/React.createElement("option", {
-      key: i,
-      value: String(i + 1).padStart(2, "0")
-    }, m);
-  }))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    style: {
-      display: "block",
-      marginBottom: 5,
-      fontSize: 13,
-      fontWeight: "700",
-      color: "#374151"
-    }
-  }, "\u0627\u0644\u0633\u0646\u0629"), /*#__PURE__*/React.createElement("select", {
-    value: selYear,
-    onChange: function onChange(e) {
-      return setSelYear(e.target.value);
-    },
-    style: {
-      padding: "9px 12px",
-      border: "2px solid #e2e8f0",
-      borderRadius: 8,
-      fontSize: 14,
-      fontFamily: "Cairo, Arial"
-    }
-  }, years.map(function (y) {
-    return /*#__PURE__*/React.createElement("option", {
-      key: y,
-      value: y
-    }, y);
-  }))), /*#__PURE__*/React.createElement("button", {
-    onClick: generateReport,
-    style: {
-      padding: "10px 20px",
-      background: "#1e3a5f",
-      color: "white",
-      border: "none",
-      borderRadius: 8,
-      fontWeight: "700",
-      cursor: "pointer",
-      fontSize: 14,
-      fontFamily: "Cairo, Arial"
-    }
-  }, "\uD83D\uDD0D \u0639\u0631\u0636 \u0627\u0644\u062A\u0642\u0631\u064A\u0631"))), report && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "grid",
-      gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
-      gap: 10,
-      marginBottom: 16
-    }
-  }, [{
-    label: "أيام الحضور",
-    val: report.present,
-    color: "#16a34a",
-    icon: "✅"
-  }, {
-    label: "أيام الغياب",
-    val: report.absent,
-    color: "#dc2626",
-    icon: "❌"
-  }, {
-    label: "أيام التأخير",
-    val: report.late,
-    color: "#d97706",
-    icon: "⚠️"
-  }, {
-    label: "إجمالي التأخير",
-    val: "".concat(report.totalLateMin, "\u062F"),
-    color: "#9333ea",
-    icon: "⏰"
-  }, {
-    label: "إجمالي الساعات",
-    val: "".concat(report.totalHours, "\u0633"),
-    color: "#2563a8",
-    icon: "🕐"
-  }, {
-    label: "نسبة الانتظام",
-    val: "".concat(report.attendanceRate, "%"),
-    color: "#0891b2",
-    icon: "📊"
-  }].map(function (s, i) {
-    return /*#__PURE__*/React.createElement("div", {
-      key: i,
-      style: {
-        background: "white",
-        borderRadius: 10,
-        padding: "14px 12px",
-        textAlign: "center",
-        boxShadow: "0 2px 8px rgba(0,0,0,0.06)",
-        borderBottom: "3px solid ".concat(s.color)
-      }
-    }, /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontSize: 22,
-        marginBottom: 4
-      }
-    }, s.icon), /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontSize: 22,
-        fontWeight: "800",
-        color: s.color
-      }
-    }, s.val), /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontSize: 11,
-        color: "#64748b",
-        fontWeight: "600"
-      }
-    }, s.label));
-  })), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: 12,
-      flexWrap: "wrap",
-      gap: 8
-    }
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h3", {
-    style: {
-      margin: "0 0 4px",
-      color: "#1e3a5f",
-      fontSize: 16
-    }
-  }, "\u062A\u0642\u0631\u064A\u0631: ", /*#__PURE__*/React.createElement("strong", null, report.emp.name), " \u2014 ", report.month, " ", report.year), report.empShift && /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      fontSize: 12,
-      color: "#64748b"
-    }
-  }, /*#__PURE__*/React.createElement("span", {
-    style: {
-      background: "".concat(report.empShift.color, "20"),
-      color: report.empShift.color,
-      padding: "2px 10px",
-      borderRadius: 10,
-      fontWeight: "700"
-    }
-  }, report.empShift.name), /*#__PURE__*/React.createElement("span", null, "\uD83D\uDD50 ", report.shiftStart, " \u2013 ", report.shiftEnd), /*#__PURE__*/React.createElement("span", null, "\u23F1\uFE0F \u0633\u0645\u0627\u062D ", report.tolerance, " \u062F\u0642\u064A\u0642\u0629"))), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 8
-    }
-  }, /*#__PURE__*/React.createElement("button", {
-    onClick: exportReport,
-    style: {
-      padding: "7px 14px",
-      background: "#16a34a",
-      color: "white",
-      border: "none",
-      borderRadius: 8,
-      fontWeight: "700",
-      cursor: "pointer",
-      fontSize: 13,
-      fontFamily: "Cairo, Arial"
-    }
-  }, "\uD83D\uDCE5 Excel"), /*#__PURE__*/React.createElement("button", {
-    onClick: printReport,
-    style: {
-      padding: "7px 14px",
-      background: "#dc2626",
-      color: "white",
-      border: "none",
-      borderRadius: 8,
-      fontWeight: "700",
-      cursor: "pointer",
-      fontSize: 13,
-      fontFamily: "Cairo, Arial"
-    }
-  }, "\uD83D\uDDA8\uFE0F PDF"))), /*#__PURE__*/React.createElement("div", {
-    style: {
-      background: "white",
-      borderRadius: 14,
-      overflow: "hidden",
-      boxShadow: "0 2px 10px rgba(0,0,0,0.06)"
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      overflowX: "auto"
-    }
-  }, /*#__PURE__*/React.createElement("table", {
-    style: {
-      width: "100%",
-      borderCollapse: "collapse",
-      fontFamily: "Cairo, Arial"
-    }
-  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
-    style: {
-      background: "#1e3a5f",
-      color: "white"
-    }
-  }, ["التاريخ", "اليوم", "الحضور", "الانصراف", "ساعات العمل", "التأخير", "الحالة"].map(function (h) {
-    return /*#__PURE__*/React.createElement("th", {
-      key: h,
-      style: {
-        padding: "11px 12px",
-        textAlign: "right",
-        fontSize: 13,
-        fontWeight: "700"
-      }
-    }, h);
-  }))), /*#__PURE__*/React.createElement("tbody", null, report.rows.map(function (r, i) {
-    return /*#__PURE__*/React.createElement("tr", {
-      key: r.date,
-      style: {
-        background: r.status === "غائب" ? "#fff5f5" : i % 2 === 0 ? "#f8fafc" : "white"
-      }
-    }, /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px",
-        fontSize: 13,
-        color: "#475569"
-      }
-    }, r.date), /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px",
-        fontSize: 13,
-        color: "#475569"
-      }
-    }, r.day), /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px",
-        fontWeight: "700",
-        color: "#059669"
-      }
-    }, r.checkIn || "—"), /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px",
-        fontWeight: "700",
-        color: "#dc2626"
-      }
-    }, r.checkOut || "—"), /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px",
-        fontWeight: "700",
-        color: "#2563a8"
-      }
-    }, r.workHours), /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px",
-        fontSize: 13,
-        color: r.lateMinutes > 0 ? "#d97706" : "#94a3b8",
-        fontWeight: "700"
-      }
-    }, r.lateMinutes > 0 ? "".concat(r.lateMinutes, " \u062F\u0642\u064A\u0642\u0629") : "—"), /*#__PURE__*/React.createElement("td", {
-      style: {
-        padding: "10px 12px"
-      }
-    }, /*#__PURE__*/React.createElement("span", {
-      style: statusStyle(r.status)
-    }, r.status)));
-  })))))));
+  var origin = !sum.sys && !sum.ext ? "مفيش سجلات في الفترة" : !sum.ext ? "🟢 كل البيانات من السيستم نفسه" : !sum.sys ? "🟠 كل البيانات من ملف خارجي (Excel / PDF)" : "🟡 بيانات مختلطة: " + sum.sys + " يوم من السيستم و " + sum.ext + " يوم من ملف خارجي";
+  var keys = ["date", "day", "checkIn", "checkOut", "work", "late", "early", "over", "status", "source"];
+  var heads = ["التاريخ", "اليوم", "الحضور", "الانصراف", "ساعات العمل", "التأخير (د)", "انصراف مبكر (د)", "الزيادة", "الحالة", "المصدر"];
+  var cards = [["أيام الحضور", sum.present], ["أيام الغياب", sum.absent], ["أيام التأخير", sum.lateDays], ["إجمالي التأخير", sum.late + " د"], ["الانصراف المبكر", sum.early + " د"], ["إجمالي الزيادة", hm(sum.over)], ["ساعات العمل", hm(sum.work)], ["أيام بدون انصراف", sum.open]];
+  function output(isPdf) {
+    if (!rows.length) return props.toast("لا توجد بيانات", "error");
+    (isPdf ? exportPDF : exportExcel)({ title: "تقرير حضور وانصراف — " + emp.name,
+      subtitle: "من " + from + " إلى " + to + " | " + sh.name + " " + sh.start + "-" + sh.end + " | " + origin,
+      columns: keys.map(function (k, i) { return { key: k, header: heads[i], width: k === "source" ? 24 : 14 }; }), rows: rows,
+      summaryCards: cards.map(function (x) { return { label: x[0], value: x[1], bg: COLORS.light, color: COLORS.navy, border: COLORS.navy }; }),
+      filename: "تقرير_" + emp.name + "_" + from + "_" + to + (isPdf ? ".pdf" : ".xlsx"), sheetName: "التقرير", companyName: settings.companyName, companyLogo: settings.companyLogo });
+  }
+  var date = function (label, val, set) { return h("label", null, label + " ", h("input", { type: "date", style: inSt, value: val, onChange: function (ev) { set(ev.target.value); } })); };
+  return h("div", null, h("h2", { style: { color: "#1e3a5f", fontSize: 20 } }, "📈 تقرير الموظف من فترة إلى فترة"),
+    h("div", { style: boxSt },
+      h("div", { style: rowSt }, h("select", { style: inSt, value: selEmp, onChange: function (ev) { setSelEmp(ev.target.value); } }, h("option", { value: "" }, "— اختر الموظف —"), employees.map(function (x) { return h("option", { key: x.id, value: x.id }, x.name); })),
+        date("من", from, setFrom), date("إلى", to, setTo),
+        h("button", { style: btnSt, onClick: function () { output(false); } }, "تصدير Excel"), h("button", { style: btnSt, onClick: function () { output(true); } }, "طباعة / PDF")),
+      h("div", { style: rowSt }, h("span", null, "الإجازة الأسبوعية:"), [6, 0, 1, 2, 3, 4, 5].map(function (i) {
+        return h("label", { key: i }, h("input", { type: "checkbox", checked: offDays.indexOf(i) >= 0, onChange: function () { var v = offDays.indexOf(i) >= 0 ? offDays.filter(function (z) { return z !== i; }) : offDays.concat(i); setOff(v); lsSet("att_off_days", v); } }), ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"][i]);
+      }), h("label", null, "أقل زيادة تتحسب (د) ", h("input", { type: "number", min: 0, style: Object.assign({ width: 70 }, inSt), value: minOT, onChange: function (ev) { var v = +ev.target.value || 0; setMinOT(v); lsSet("att_min_ot", v); } })))),
+    loading && h("p", null, "⏳ جاري تحميل البيانات..."),
+    from > to && h("p", { style: { color: "#dc2626" } }, "تاريخ البداية بعد تاريخ النهاية"),
+    emp && !loading && from <= to && h("div", { style: boxSt },
+      h("strong", null, emp.name + " | " + sh.name + " " + sh.start + " - " + sh.end),
+      h("div", { style: { marginTop: 8, fontWeight: 700 } }, "مصدر الحضور والانصراف: " + origin),
+      h("div", { style: rowSt }, cards.map(function (x) { return h("div", { key: x[0], style: { background: "#f8fafc", borderRadius: 10, padding: "8px 14px" } }, h("div", { style: { fontSize: 12, color: "#64748b" } }, x[0]), h("b", null, x[1])); })),
+      simpleTable(heads, rows.map(function (r) { return { key: r.date, cells: keys.map(function (k) { return r[k]; }) }; }))));
 }
 
 // ══════════════════════════════════════════════
@@ -8200,13 +7824,13 @@ function AdminDashboard(_ref20) {
     rejectDevice: rejectDevice,
     deleteDevice: deleteDevice,
     toast: toast
-  }), tab === "attendance" && /*#__PURE__*/React.createElement(TabAttendance, {
+  }), tab === "attendance" && React.createElement("div", null, React.createElement(ImportPanel, {employees: employees, records: records, setRecords: setRecords, settings: settings, shifts: shifts, toast: toast}), /*#__PURE__*/React.createElement(TabAttendance, {
     employees: employees,
     records: records,
     toast: toast,
     settings: settings,
     branches: branches || []
-  }), tab === "manual" && /*#__PURE__*/React.createElement(TabManualAttendance, {
+  })), tab === "manual" && /*#__PURE__*/React.createElement(TabManualAttendance, {
     employees: employees,
     records: records,
     setRecords: setRecords,
