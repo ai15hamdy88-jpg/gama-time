@@ -904,7 +904,7 @@ var calcLateMinutes = function calcLateMinutes(checkIn, workStart, tolerance) {
   // لو الشيفت بيبدأ بالليل (مثلاً 22:00) والحضور بعد منتصف الليل (مثلاً 01:00)
   // الفارق هيبقى سالب جداً — نضيف 24 ساعة
   if (diff < -12 * 60) diff += 24 * 60;
-  return diff > tolerance ? diff : 0;
+  return diff > tolerance ? diff - tolerance : 0;
 };
 var getStatus = function getStatus(checkIn, workStart, tolerance) {
   if (!checkIn) return "غائب";
@@ -2973,14 +2973,10 @@ function EmployeeFormModal(_ref0) {
     onClose = _ref0.onClose,
     shifts = _ref0.shifts,
     branches = _ref0.branches;
-  var _useState51 = useState(emp || {
-      name: "",
-      username: "",
-      password: "",
-      department: "",
-      phone: "",
-      shiftId: ((_shifts$ = shifts[0]) === null || _shifts$ === void 0 ? void 0 : _shifts$.id) || "",
-      branchId: ""
+  var _useState51 = useState(function () {
+      var base = emp || { name: "", username: "", password: "", department: "", phone: "", branchId: "" };
+      var old = shiftOf(emp, shifts, { workStart: "09:00", workEnd: "17:00", lateTolerance: 15 });
+      return Object.assign({}, base, { workStart: old.start, workEnd: old.end, lateTolerance: old.tolerance });
     }),
     _useState52 = _slicedToArray(_useState51, 2),
     form = _useState52[0],
@@ -2999,7 +2995,11 @@ function EmployeeFormModal(_ref0) {
       setErr("الاسم واليوزر والباسورد مطلوبين");
       return;
     }
-    onSave(form);
+    if (!form.workStart || !form.workEnd) {
+      setErr("حدد بداية ونهاية الشفت");
+      return;
+    }
+    onSave(Object.assign({}, form, { lateTolerance: Math.max(0, Number(form.lateTolerance) || 0) }));
   }
   var fields = [{
     key: "name",
@@ -3060,79 +3060,7 @@ function EmployeeFormModal(_ref0) {
         return e.target.style.borderColor = "#e2e8f0";
       }
     }));
-  }), /*#__PURE__*/React.createElement("div", {
-    style: {
-      marginBottom: 14
-    }
-  }, /*#__PURE__*/React.createElement("label", {
-    style: {
-      display: "block",
-      marginBottom: 5,
-      fontSize: 13,
-      fontWeight: "700",
-      color: "#374151"
-    }
-  }, "\u0627\u0644\u0634\u064A\u0641\u062A \u0627\u0644\u0645\u062E\u0635\u0635"), shifts.length === 0 ? /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 13,
-      color: "#94a3b8",
-      padding: "10px 12px",
-      border: "2px solid #e2e8f0",
-      borderRadius: 8
-    }
-  }, "\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u064A\u0641\u062A\u0627\u062A \u2014 \u0623\u0636\u0641 \u0634\u064A\u0641\u062A \u0645\u0646 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0623\u0648\u0644\u0627\u064B") : /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      flexDirection: "column",
-      gap: 8
-    }
-  }, shifts.map(function (sh) {
-    return /*#__PURE__*/React.createElement("label", {
-      key: sh.id,
-      style: {
-        display: "flex",
-        alignItems: "center",
-        gap: 10,
-        padding: "10px 14px",
-        border: "2px solid ".concat(form.shiftId === sh.id ? sh.color : "#e2e8f0"),
-        borderRadius: 10,
-        cursor: "pointer",
-        transition: "all 0.2s",
-        background: form.shiftId === sh.id ? "".concat(sh.color, "10") : "white"
-      }
-    }, /*#__PURE__*/React.createElement("input", {
-      type: "radio",
-      name: "shift",
-      value: sh.id,
-      checked: form.shiftId === sh.id,
-      onChange: function onChange() {
-        return set("shiftId", sh.id);
-      },
-      style: {
-        accentColor: sh.color
-      }
-    }), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontWeight: "700",
-        fontSize: 14,
-        color: form.shiftId === sh.id ? sh.color : "#374151"
-      }
-    }, sh.name), /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontSize: 12,
-        color: "#64748b"
-      }
-    }, sh.start, " \u2190 ", sh.end, " \xA0|\xA0 \u0633\u0645\u0627\u062D: ", sh.tolerance, " \u062F\u0642\u064A\u0642\u0629")), /*#__PURE__*/React.createElement("span", {
-      style: {
-        marginRight: "auto",
-        width: 10,
-        height: 10,
-        borderRadius: "50%",
-        background: sh.color,
-        flexShrink: 0
-      }
-    }));
-  }))), branches && branches.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }), React.createElement("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 } }, React.createElement("label", { style: { flex: 1, minWidth: 110, fontSize: 13, fontWeight: 700, color: "#374151" } }, "بداية الشفت", React.createElement("input", { type: "time", min: 0, value: form.workStart, onChange: function (ev) { set("workStart", ev.target.value); }, style: { display: "block", width: "100%", boxSizing: "border-box", marginTop: 5, padding: "9px 10px", border: "2px solid #e2e8f0", borderRadius: 8, fontFamily: "inherit" } })), React.createElement("label", { style: { flex: 1, minWidth: 110, fontSize: 13, fontWeight: 700, color: "#374151" } }, "نهاية الشفت", React.createElement("input", { type: "time", min: 0, value: form.workEnd, onChange: function (ev) { set("workEnd", ev.target.value); }, style: { display: "block", width: "100%", boxSizing: "border-box", marginTop: 5, padding: "9px 10px", border: "2px solid #e2e8f0", borderRadius: 8, fontFamily: "inherit" } })), React.createElement("label", { style: { flex: 1, minWidth: 110, fontSize: 13, fontWeight: 700, color: "#374151" } }, "سماح التأخير (دقيقة)", React.createElement("input", { type: "number", min: 0, value: form.lateTolerance, onChange: function (ev) { set("lateTolerance", ev.target.value); }, style: { display: "block", width: "100%", boxSizing: "border-box", marginTop: 5, padding: "9px 10px", border: "2px solid #e2e8f0", borderRadius: 8, fontFamily: "inherit" } }))), branches && branches.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       marginBottom: 14
     }
@@ -3496,7 +3424,7 @@ function TabEmployees(_ref1) {
       fontSize: 15
     }
   }, "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0648\u0638\u0641\u064A\u0646")) : filtered.map(function (emp, i) {
-    var shift = getShift(emp.shiftId);
+    var shift = shiftOf(emp, shifts, {});
     var branch = (branches || []).find(function (b) {
       return b.id === emp.branchId;
     });
@@ -4671,8 +4599,13 @@ function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch
 function toMin(t) { var p = t.split(":"); return +p[0] * 60 + +p[1]; }
 function hm(m) { m = Math.max(0, Math.round(m)); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); }
 function shiftOf(emp, shifts, settings) {
-  var s = (shifts || []).find(function (x) { return emp && x.id === emp.shiftId; });
-  return { name: s ? s.name : "الدوام الأساسي", start: s && s.start || settings.workStart, end: s && s.end || settings.workEnd, tolerance: Number(s ? s.tolerance : settings.lateTolerance) };
+  var s = (shifts || []).find(function (x) { return emp && x.id === emp.shiftId; }) || {};
+  var e = emp || {};
+  var start = e.workStart || s.start || settings.workStart;
+  var end = e.workEnd || s.end || settings.workEnd;
+  var t = e.lateTolerance;
+  if (t === undefined || t === null || t === "") t = s.tolerance !== undefined ? s.tolerance : settings.lateTolerance;
+  return { name: start && end ? "من " + start + " إلى " + end : "", start: start, end: end, tolerance: Number(t) || 0, color: "#1e3a5f" };
 }
 // كل حسابات اليوم الواحد في مكان واحد
 function calcDay(date, rec, sh, offDays, minOT) {
@@ -5120,6 +5053,7 @@ function TabMonthlyReport(props) {
         late: x.late || "—", early: x.early || "—", over: x.over ? hm(x.over) : "—", status: x.status, source: sourceLabel(rec) });
     }
   }
+  if (rows.length) rows.push({ date: "الإجمالي", day: rows.length + " يوم", checkIn: "", checkOut: "", work: hm(sum.work), late: sum.late, early: sum.early, over: hm(sum.over), status: "تأخير " + sum.lateDays + " يوم", source: "" });
   var origin = !sum.sys && !sum.ext ? "مفيش سجلات في الفترة" : !sum.ext ? "🟢 كل البيانات من السيستم نفسه" : !sum.sys ? "🟠 كل البيانات من ملف خارجي (Excel / PDF)" : "🟡 بيانات مختلطة: " + sum.sys + " يوم من السيستم و " + sum.ext + " يوم من ملف خارجي";
   var keys = ["date", "day", "checkIn", "checkOut", "work", "late", "early", "over", "status", "source"];
   var heads = ["التاريخ", "اليوم", "الحضور", "الانصراف", "ساعات العمل", "التأخير (د)", "انصراف مبكر (د)", "الزيادة", "الحالة", "المصدر"];
@@ -5127,7 +5061,7 @@ function TabMonthlyReport(props) {
   function output(isPdf) {
     if (!rows.length) return props.toast("لا توجد بيانات", "error");
     (isPdf ? exportPDF : exportExcel)({ title: "تقرير حضور وانصراف — " + emp.name,
-      subtitle: "من " + from + " إلى " + to + " | " + sh.name + " " + sh.start + "-" + sh.end + " | " + origin,
+      subtitle: "من " + from + " إلى " + to + " | " + sh.name + " | سماح " + sh.tolerance + " د" + " | " + origin,
       columns: keys.map(function (k, i) { return { key: k, header: heads[i], width: k === "source" ? 24 : 14 }; }), rows: rows,
       summaryCards: cards.map(function (x) { return { label: x[0], value: x[1], bg: COLORS.light, color: COLORS.navy, border: COLORS.navy }; }),
       filename: "تقرير_" + emp.name + "_" + from + "_" + to + (isPdf ? ".pdf" : ".xlsx"), sheetName: "التقرير", companyName: settings.companyName, companyLogo: settings.companyLogo });
@@ -5144,7 +5078,7 @@ function TabMonthlyReport(props) {
     loading && h("p", null, "⏳ جاري تحميل البيانات..."),
     from > to && h("p", { style: { color: "#dc2626" } }, "تاريخ البداية بعد تاريخ النهاية"),
     emp && !loading && from <= to && h("div", { style: boxSt },
-      h("strong", null, emp.name + " | " + sh.name + " " + sh.start + " - " + sh.end),
+      h("strong", null, emp.name + " | " + sh.name + " | سماح " + sh.tolerance + " د"),
       h("div", { style: { marginTop: 8, fontWeight: 700 } }, "مصدر الحضور والانصراف: " + origin),
       h("div", { style: rowSt }, cards.map(function (x) { return h("div", { key: x[0], style: { background: "#f8fafc", borderRadius: 10, padding: "8px 14px" } }, h("div", { style: { fontSize: 12, color: "#64748b" } }, x[0]), h("b", null, x[1])); })),
       simpleTable(heads, rows.map(function (r) { return { key: r.date, cells: keys.map(function (k) { return r[k]; }) }; }))));
@@ -6118,9 +6052,7 @@ function TabSettings(_ref17) {
       width: 14
     }];
     var rows = employees.map(function (e) {
-      var sh = shifts.find(function (s) {
-        return s.id === e.shiftId;
-      });
+      var sh = shiftOf(e, shifts, {});
       return {
         name: e.name,
         username: e.username,
@@ -6368,186 +6300,7 @@ function TabSettings(_ref17) {
       fontSize: 20,
       fontWeight: "800"
     }
-  }, "\u2699\uFE0F \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0648\u0627\u0644\u0634\u064A\u0641\u062A\u0627\u062A"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      background: "white",
-      borderRadius: 14,
-      padding: 24,
-      marginBottom: 20,
-      boxShadow: "0 2px 10px rgba(0,0,0,0.06)"
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: 18
-    }
-  }, /*#__PURE__*/React.createElement("h3", {
-    style: {
-      margin: 0,
-      color: "#1e3a5f",
-      fontSize: 16,
-      fontWeight: "800"
-    }
-  }, "\uD83D\uDD50 \u0625\u062F\u0627\u0631\u0629 \u0627\u0644\u0634\u064A\u0641\u062A\u0627\u062A"), /*#__PURE__*/React.createElement("button", {
-    onClick: openAddShift,
-    style: {
-      padding: "8px 16px",
-      background: "#1e3a5f",
-      color: "white",
-      border: "none",
-      borderRadius: 8,
-      fontWeight: "700",
-      cursor: "pointer",
-      fontSize: 13,
-      fontFamily: "Cairo, Arial"
-    }
-  }, "\u2795 \u0634\u064A\u0641\u062A \u062C\u062F\u064A\u062F")), shifts.length === 0 ? /*#__PURE__*/React.createElement("div", {
-    style: {
-      textAlign: "center",
-      padding: "24px",
-      color: "#94a3b8",
-      fontSize: 14
-    }
-  }, "\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u064A\u0641\u062A\u0627\u062A \u2014 \u0627\u0636\u063A\u0637 \"\u0634\u064A\u0641\u062A \u062C\u062F\u064A\u062F\" \u0644\u0625\u0636\u0627\u0641\u0629 \u0623\u0648\u0644 \u0634\u064A\u0641\u062A") : /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "grid",
-      gridTemplateColumns: "repeat(auto-fill, minmax(280px,1fr))",
-      gap: 14
-    }
-  }, shifts.map(function (sh) {
-    var assigned = employees.filter(function (e) {
-      return e.shiftId === sh.id;
-    }).length;
-    return /*#__PURE__*/React.createElement("div", {
-      key: sh.id,
-      style: {
-        border: "2px solid ".concat(sh.color, "30"),
-        borderRadius: 14,
-        padding: "16px 18px",
-        background: "".concat(sh.color, "06"),
-        position: "relative"
-      }
-    }, /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "flex",
-        alignItems: "center",
-        gap: 10,
-        marginBottom: 10
-      }
-    }, /*#__PURE__*/React.createElement("div", {
-      style: {
-        width: 14,
-        height: 14,
-        borderRadius: "50%",
-        background: sh.color,
-        flexShrink: 0
-      }
-    }), /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontWeight: "800",
-        fontSize: 15,
-        color: "#1e293b"
-      }
-    }, sh.name)), /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "grid",
-        gridTemplateColumns: "1fr 1fr 1fr",
-        gap: 8,
-        marginBottom: 12
-      }
-    }, [{
-      label: "البداية",
-      val: sh.start,
-      icon: "🟢"
-    }, {
-      label: "النهاية",
-      val: sh.end,
-      icon: "🔴"
-    }, {
-      label: "السماح",
-      val: "".concat(sh.tolerance, "\u062F"),
-      icon: "⏱️"
-    }].map(function (s) {
-      return /*#__PURE__*/React.createElement("div", {
-        key: s.label,
-        style: {
-          background: "white",
-          borderRadius: 8,
-          padding: "8px",
-          textAlign: "center",
-          boxShadow: "0 1px 4px rgba(0,0,0,0.06)"
-        }
-      }, /*#__PURE__*/React.createElement("div", {
-        style: {
-          fontSize: 14
-        }
-      }, s.icon), /*#__PURE__*/React.createElement("div", {
-        style: {
-          fontSize: 14,
-          fontWeight: "800",
-          color: sh.color
-        }
-      }, s.val), /*#__PURE__*/React.createElement("div", {
-        style: {
-          fontSize: 10,
-          color: "#94a3b8",
-          fontWeight: "600"
-        }
-      }, s.label));
-    })), /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center"
-      }
-    }, /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontSize: 12,
-        color: "#64748b",
-        background: "#f1f5f9",
-        padding: "3px 10px",
-        borderRadius: 20,
-        fontWeight: "600"
-      }
-    }, "\uD83D\uDC65 ", assigned, " \u0645\u0648\u0638\u0641"), /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "flex",
-        gap: 6
-      }
-    }, /*#__PURE__*/React.createElement("button", {
-      onClick: function onClick() {
-        return openEditShift(sh);
-      },
-      style: {
-        padding: "5px 10px",
-        background: "#eff6ff",
-        color: "#2563a8",
-        border: "none",
-        borderRadius: 6,
-        cursor: "pointer",
-        fontSize: 12,
-        fontWeight: "700",
-        fontFamily: "Cairo, Arial"
-      }
-    }, "\u270F\uFE0F \u062A\u0639\u062F\u064A\u0644"), /*#__PURE__*/React.createElement("button", {
-      onClick: function onClick() {
-        return deleteShift(sh.id);
-      },
-      style: {
-        padding: "5px 10px",
-        background: "#fef2f2",
-        color: "#dc2626",
-        border: "none",
-        borderRadius: 6,
-        cursor: "pointer",
-        fontSize: 12,
-        fontWeight: "700",
-        fontFamily: "Cairo, Arial"
-      }
-    }, "\uD83D\uDDD1\uFE0F"))));
-  }))), /*#__PURE__*/React.createElement("div", {
+  }, "\u2699\uFE0F \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A"), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
       gridTemplateColumns: "1fr 1fr",
@@ -6705,7 +6458,7 @@ function TabSettings(_ref17) {
       fontSize: 12,
       color: "#92400e"
     }
-  }, "\uD83D\uDCA1 \u0648\u0642\u062A \u0627\u0644\u062F\u0648\u0627\u0645 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A \u064A\u064F\u0633\u062A\u062E\u062F\u0645 \u0641\u0642\u0637 \u0644\u0644\u0645\u0648\u0638\u0641\u064A\u0646 \u063A\u064A\u0631 \u0627\u0644\u0645\u062E\u0635\u0635 \u0644\u0647\u0645 \u0634\u064A\u0641\u062A"), [{
+  }, "\uD83D\uDCA1 مواعيد كل موظف بتتحدد من شاشة تعديله. القيم دي احتياطية لو موظف ملوش مواعيد"), [{
     key: "workStart",
     label: "بداية الدوام الافتراضي",
     type: "time"
@@ -8205,12 +7958,10 @@ function EmployeeDashboard(_ref21) {
   }, []);
 
   // Get employee's assigned shift (fallback to settings defaults)
-  var empShift = shifts === null || shifts === void 0 ? void 0 : shifts.find(function (s) {
-    return s.id === user.shiftId;
-  });
-  var shiftStart = (empShift === null || empShift === void 0 ? void 0 : empShift.start) || settings.workStart;
-  var shiftEnd = (empShift === null || empShift === void 0 ? void 0 : empShift.end) || settings.workEnd;
-  var shiftTolerance = empShift ? Number(empShift.tolerance) : Number(settings.lateTolerance);
+  var empShift = shiftOf((db.employees || []).find(function (x) { return x.id === user.id; }) || user, shifts, settings);
+  var shiftStart = empShift.start;
+  var shiftEnd = empShift.end;
+  var shiftTolerance = empShift.tolerance;
   function checkIn() {
     if (todayRec) {
       toast("سبق تسجيل الحضور اليوم!", "error");
@@ -8406,7 +8157,7 @@ function EmployeeDashboard(_ref21) {
       fontSize: 11,
       fontWeight: "700"
     }
-  }, empShift.name), empBranch && /*#__PURE__*/React.createElement("span", {
+  }, "دوامك"), empBranch && /*#__PURE__*/React.createElement("span", {
     style: {
       background: "rgba(255,255,255,0.18)",
       color: "white",
@@ -8421,7 +8172,7 @@ function EmployeeDashboard(_ref21) {
       fontSize: 11,
       marginTop: 2
     }
-  }, "\uD83D\uDD50 ", empShift.start, " \u2013 ", empShift.end, " \xA0|\xA0 \u0633\u0645\u0627\u062D ", empShift.tolerance, "\u062F")), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDD50 ", "من ", empShift.start, " إلى ", empShift.end, " \xA0|\xA0 \u0633\u0645\u0627\u062D ", empShift.tolerance, "\u062F")), /*#__PURE__*/React.createElement("div", {
     style: {
       textAlign: "center"
     }
@@ -9316,19 +9067,10 @@ function TabManualAttendance(_ref24) {
     return e.branchId === filterBranch;
   });
   var getEmpShift = function getEmpShift(emp) {
-    if (!emp) return null;
-    return (shifts === null || shifts === void 0 ? void 0 : shifts.find(function (s) {
-      return s.id === emp.shiftId;
-    })) || null;
+    return emp ? shiftOf(emp, shifts, settings) : null;
   };
-  var getShiftStart = function getShiftStart(emp) {
-    var _getEmpShift;
-    return ((_getEmpShift = getEmpShift(emp)) === null || _getEmpShift === void 0 ? void 0 : _getEmpShift.start) || settings.workStart;
-  };
-  var getShiftTolerance = function getShiftTolerance(emp) {
-    var sh = getEmpShift(emp);
-    return sh ? Number(sh.tolerance) : Number(settings.lateTolerance);
-  };
+  var getShiftStart = function getShiftStart(emp) { return shiftOf(emp, shifts, settings).start; };
+  var getShiftTolerance = function getShiftTolerance(emp) { return shiftOf(emp, shifts, settings).tolerance; };
   function addRecord() {
     if (!selEmp) {
       toast("اختر موظفاً أولاً", "error");
@@ -9773,9 +9515,7 @@ function TabManualAttendance(_ref24) {
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
   }, "\u2014 \u0627\u062E\u062A\u0631 \u0645\u0648\u0638\u0641\u0627\u064B \u2014"), employees.map(function (e) {
-    var sh = shifts === null || shifts === void 0 ? void 0 : shifts.find(function (s) {
-      return s.id === e.shiftId;
-    });
+    var sh = shiftOf(e, shifts, settings);
     return /*#__PURE__*/React.createElement("option", {
       key: e.id,
       value: e.id
@@ -9864,7 +9604,7 @@ function TabManualAttendance(_ref24) {
       color: selEmpShift.color,
       fontWeight: "700"
     }
-  }, "\uD83D\uDD50 ", selEmpShift.name, ": ", selEmpShift.start, " \u2013 ", selEmpShift.end), /*#__PURE__*/React.createElement("span", null, "\u23F1\uFE0F \u0633\u0645\u0627\u062D: ", getShiftTolerance(selEmpObj), " \u062F\u0642\u064A\u0642\u0629"), checkIn && /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDD50 ", selEmpShift.name), /*#__PURE__*/React.createElement("span", null, "\u23F1\uFE0F \u0633\u0645\u0627\u062D: ", getShiftTolerance(selEmpObj), " \u062F\u0642\u064A\u0642\u0629"), checkIn && /*#__PURE__*/React.createElement("span", {
     style: {
       color: calcLateMinutes(checkIn, getShiftStart(selEmpObj), getShiftTolerance(selEmpObj)) > 0 ? "#dc2626" : "#16a34a",
       fontWeight: "700"
